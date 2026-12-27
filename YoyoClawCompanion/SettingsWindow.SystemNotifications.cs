@@ -55,7 +55,7 @@ public partial class SettingsWindow
     }
 
     private void SystemNotificationStatus_Changed(object? sender, EventArgs args)
-        => Dispatcher.BeginInvoke(() => SystemNotificationStatusText.Text = _island.SystemNotifications.Status);
+        => Dispatcher.BeginInvoke(() => SystemNotificationStatusText.Text = _island.NotificationStatus);
 
     private async void NotificationAccess_Click(object sender, RoutedEventArgs args)
     {

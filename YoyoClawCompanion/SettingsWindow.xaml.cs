@@ -30,9 +30,6 @@ public partial class SettingsWindow : Window
     private const string ProviderOrderDragFormat = "AI.DynamicIsland.ProviderOrder";
     private const int DwmUseImmersiveDarkMode = 20;
     private const int DwmUseImmersiveDarkModeBefore20H1 = 19;
-    private static readonly DependencyProperty AnimatedScrollOffsetProperty = DependencyProperty.Register(
-        nameof(AnimatedScrollOffset), typeof(double), typeof(SettingsWindow),
-        new PropertyMetadata(0d, OnAnimatedScrollOffsetChanged));
     private static readonly DependencyProperty NavigationWidthProperty = DependencyProperty.Register(
         "NavigationWidth", typeof(double), typeof(SettingsWindow),
         new PropertyMetadata(200d, (owner, args) => ((SettingsWindow)owner).NavigationColumn.Width = new GridLength((double)args.NewValue)));
@@ -40,7 +37,7 @@ public partial class SettingsWindow : Window
     private int _updateProgressAnimationVersion;
     private bool _updateProgressVisible;
 
-    private readonly MainWindow _island;
+    private readonly ClassicSettingsModel _island;
     private bool _loading = true;
     private bool _updatingWidthRange;
     private System.Windows.Point _providerDragStart;
@@ -51,34 +48,40 @@ public partial class SettingsWindow : Window
     private bool _closed;
     private readonly (AnimationClock Clock, double BaseSpeed)?[] _presetMarqueeClocks = new (AnimationClock, double)?[4];
     private double? _wheelScrollTarget;
-    private int _scrollAnimationVersion;
     private readonly HashSet<FrameworkElement> _cachedScrollCards = [];
     private readonly DispatcherTimer _scrollCacheRelease = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(240) };
 
     public ObservableCollection<ProviderOrderItem> ProviderOrderItems { get; } = [];
 
-    internal SettingsWindow(MainWindow island)
+    internal SettingsWindow(MainWindow island) : this(new ClassicSettingsModel(island))
+    {
+        Closed += (_,_) => _island.Dispose();
+    }
+
+    internal SettingsWindow(ClassicSettingsModel island)
     {
         _island = island;
         InitializeComponent();
+        InitializeScrollMotion();
         _scrollCacheRelease.Tick += (_, _) => ReleaseScrollCardCaches();
-        Closed += (_, _) => { _closed = true; BeginAnimation(AnimatedScrollOffsetProperty, null); ReleaseScrollCardCaches(); };
-        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) ReleaseScrollCardCaches(); };
-        IsVisibleChanged += (_, _) => { if (!IsVisible) ReleaseScrollCardCaches(); };
+        Closed += (_, _) => { _closed = true; StopSettingsScrollMotion(); ReleaseScrollCardCaches(); };
+        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) { StopSettingsScrollMotion(); ReleaseScrollCardCaches(); } };
+        IsVisibleChanged += (_, _) => { if (!IsVisible) { StopSettingsScrollMotion(); ReleaseScrollCardCaches(); } };
         PrepareSettingIcons();
         InitializeSettingCardEditing();
         Icon = App.CreateWindowIcon();
         SourceInitialized += (_, _) => ApplyTitleBarTheme();
         _island.PositionChanged += Island_PositionChanged;
         _island.ProviderAvailabilityChanged += Island_ProviderAvailabilityChanged;
-        _island.UpdateService.Changed += UpdateService_Changed;
-        Closed += (_, _) => { _island.PositionChanged -= Island_PositionChanged; _island.ProviderAvailabilityChanged -= Island_ProviderAvailabilityChanged; _island.UpdateService.Changed -= UpdateService_Changed; StopPresetMarquees(); };
+        _island.UpdateChanged += UpdateService_Changed;
+        Closed += (_, _) => { _island.PositionChanged -= Island_PositionChanged; _island.ProviderAvailabilityChanged -= Island_ProviderAvailabilityChanged; _island.UpdateChanged -= UpdateService_Changed; StopPresetMarquees(); };
         SizeChanged += (_, _) => SchedulePresetMarquees();
         IsVisibleChanged += (_, _) => SchedulePresetMarquees();
         StateChanged += (_, _) => SchedulePresetMarquees();
-        Loaded += (_, _) => Dispatcher.BeginInvoke(UpdateActiveNavigation, DispatcherPriority.Loaded);
+        Loaded += (_, _) => { Dispatcher.BeginInvoke(UpdateActiveNavigation, DispatcherPriority.Loaded); _ = RefreshProviderIconsAsync(); };
+        Activated += (_, _) => _island.RescanProviderInstallations();
         LoadValues(island.CurrentSettings);
-        InitializeMagicSettings();
+        InitializePluginSettings();
         _loading = false;
         UpdateLabels();
         UpdateDependencyStates();
@@ -88,9 +91,9 @@ public partial class SettingsWindow : Window
         RefreshPresetCards();
         ApplyPanelTheme();
         InitializeDisplayPreview();
-        _island.SystemNotifications.StatusChanged += SystemNotificationStatus_Changed;
-        Closed += (_, _) => _island.SystemNotifications.StatusChanged -= SystemNotificationStatus_Changed;
-        SystemNotificationStatusText.Text = _island.SystemNotifications.Status;
+        _island.NotificationStatusChanged += SystemNotificationStatus_Changed;
+        Closed += (_, _) => _island.NotificationStatusChanged -= SystemNotificationStatus_Changed;
+        SystemNotificationStatusText.Text = _island.NotificationStatus;
         _island.NotificationFiltersChanged += NotificationFilters_Changed;
         Closed += (_, _) => _island.NotificationFiltersChanged -= NotificationFilters_Changed;
         RefreshNotificationFilters();
@@ -106,12 +109,16 @@ public partial class SettingsWindow : Window
         HeightSlider.Value = value.IslandHeight;
         TextSizeSlider.Value = value.TextSize;
         ShadowCheck.IsChecked = value.ShowShadow;
+        SoftwareRenderingCheck.IsChecked = value.UseSoftwareRendering;
+        SettingsInterfaceCombo.SelectedIndex = value.SettingsInterfaceMode == "native" ? 1 : 0;
         ReadyClockCheck.IsChecked = value.ShowClockWhenReady;
         TopmostCheck.IsChecked = value.Topmost;
         YoyoCheck.IsChecked = value.ShowYoyo;
         CodexCheck.IsChecked = value.ShowCodex;
         WorkBuddyCheck.IsChecked = value.ShowWorkBuddy;
         DeepSeekCheck.IsChecked = value.ShowDeepSeek;
+        DoubaoCheck.IsChecked = value.ShowDoubao;
+        QwenCheck.IsChecked = value.ShowQwen;
         TrayIconCheck.IsChecked = value.ShowTrayIcon;
         StartupCheck.IsChecked = value.StartWithWindows;
         AutoUpdateCheck.IsChecked = value.AutoCheckForUpdates;
@@ -126,7 +133,6 @@ public partial class SettingsWindow : Window
         YoyoLaunchForCheckinCheck.IsChecked = value.LaunchYoyoForAutoCheckin;
         AppLaunchCheck.IsChecked = value.EnableAppLaunch;
         HoverExpansionCheck.IsChecked = value.EnableHoverExpansion;
-        SpringAnimationCheck.IsChecked = value.EnableSpringAnimation;
         CompletionNotificationsCheck.IsChecked = value.EnableCompletionNotifications;
         ConfirmationNotificationsCheck.IsChecked = value.EnableConfirmationNotifications;
         CodexConfirmationNotificationsCheck.IsChecked = value.EnableCodexConfirmationNotifications;
@@ -176,6 +182,8 @@ public partial class SettingsWindow : Window
         current.ShowCodex = CodexCheck.IsChecked == true;
         current.ShowWorkBuddy = WorkBuddyCheck.IsChecked == true;
         current.ShowDeepSeek = DeepSeekCheck.IsChecked == true;
+        current.ShowDoubao = DoubaoCheck.IsChecked == true;
+        current.ShowQwen = QwenCheck.IsChecked == true;
         current.ShowTrayIcon = TrayIconCheck.IsChecked == true;
         current.StartWithWindows = StartupCheck.IsChecked == true;
         current.AutoCheckForUpdates = AutoUpdateCheck.IsChecked == true;
@@ -189,7 +197,6 @@ public partial class SettingsWindow : Window
         current.LaunchYoyoForAutoCheckin = YoyoLaunchForCheckinCheck.IsChecked == true;
         current.EnableAppLaunch = AppLaunchCheck.IsChecked == true;
         current.EnableHoverExpansion = HoverExpansionCheck.IsChecked == true;
-        current.EnableSpringAnimation = SpringAnimationCheck.IsChecked == true;
         current.EnableCompletionNotifications = CompletionNotificationsCheck.IsChecked == true;
         current.EnableConfirmationNotifications = ConfirmationNotificationsCheck.IsChecked == true;
         current.EnableCodexConfirmationNotifications = CodexConfirmationNotificationsCheck.IsChecked == true;
@@ -206,7 +213,7 @@ public partial class SettingsWindow : Window
         current.QuotaScrollSpeed = QuotaScrollSpeedSlider.Value;
         current.CompletionDisplaySeconds = CompletionDisplaySlider.Value;
         current.CodexResetReminderMinutes = CodexResetReminderSlider.Value;
-        if (systemNotificationsChanged) _ = _island.ConfigureSystemNotificationsAsync(requestAccess: current.EnableSystemNotifications);
+        if (systemNotificationsChanged && _island.IsLocal) _ = _island.ConfigureSystemNotificationsAsync(requestAccess: current.EnableSystemNotifications);
         current.MaxResponseLines = int.TryParse((MaxResponseLinesCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var lines) ? lines : 3;
         current.DisplayMode = (DisplayModeCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "always";
         var refreshStatus = ReferenceEquals(sender, CodexActivityCheck)
@@ -224,6 +231,7 @@ public partial class SettingsWindow : Window
 
     private void UpdateDependencyStates()
     {
+        UpdateRenderingState(animate: false);
         if (SystemNotificationsCheck.IsChecked != true) SystemNotificationsCard.SetExpanded(false);
         HoverDelayPanel.IsEnabled = HoverExpansionCheck.IsChecked == true;
         UnchangedAutoHidePanel.IsEnabled = UnchangedAutoHideCheck.IsChecked == true;
@@ -240,23 +248,26 @@ public partial class SettingsWindow : Window
         foreach (var control in new UIElement[] { CodexCheck, CodexActivityCheck, CodexLimitsCheck, CodexResetReminderCheck }) SetDependentState(control, codexInstalled);
         foreach (var control in new UIElement[] { WorkBuddyCheck, WorkBuddyCreditsCheck, ConfirmationNotificationsCheck }) SetDependentState(control, workBuddyInstalled);
         SetDependentState(DeepSeekCheck, installations.TryGetValue("deepseek", out var deepSeek) && deepSeek.IsInstalled);
+        SetDependentState(DoubaoCheck, installations.TryGetValue("doubao", out var doubao) && doubao.IsInstalled);
+        SetDependentState(QwenCheck, installations.TryGetValue("qwen", out var qwen) && qwen.IsInstalled);
         SetDependentState(ConfirmationNotificationsCheck, workBuddyInstalled || (deepSeek?.IsInstalled ?? false));
         CodexResetReminderPanel.IsEnabled = codexInstalled && CodexResetReminderCheck.IsChecked == true;
         if (!CodexResetReminderCheck.IsEnabled || CodexResetReminderCheck.IsChecked != true) CodexResetReminderCard.SetExpanded(false);
         if (UnchangedAutoHideCheck.IsChecked != true) UnchangedAutoHideCard.SetExpanded(false);
         if (HoverExpansionCheck.IsChecked != true) HoverExpansionCard.SetExpanded(false);
         if (CompletionNotificationsCheck.IsChecked != true) CompletionNotificationsCard.SetExpanded(false);
-        UpdateMagicControls(false);
+        UpdateProviderSettingVisibility(installations);
+        UpdatePluginControls(false);
     }
 
     private void Island_ProviderAvailabilityChanged(object? sender, EventArgs e)
-        => Dispatcher.BeginInvoke(() => { RefreshProviderInstallations(); UpdateDependencyStates(); });
+        => Dispatcher.BeginInvoke(() => { if (_closed) return; RefreshProviderInstallations(); UpdateDependencyStates(); _ = RefreshProviderIconsAsync(); });
 
     private void RefreshProviderInstallations()
     {
         foreach (var state in _island.GetProviderInstallations())
         {
-            var target = state.Key switch { "yoyo" => YoyoInstallStatus, "codex" => CodexInstallStatus, "deepseek" => DeepSeekInstallStatus, _ => WorkBuddyInstallStatus };
+            var target = state.Key switch { "yoyo" => YoyoInstallStatus, "codex" => CodexInstallStatus, "deepseek" => DeepSeekInstallStatus, "doubao" => DoubaoInstallStatus, "qwen" => QwenInstallStatus, _ => WorkBuddyInstallStatus };
             target.Text = state.IsInstalled ? state.ExecutablePath ?? "已安装（系统应用）" : "未安装 · 可手动指定";
             target.ToolTip = state.ExecutablePath;
         }
@@ -269,7 +280,7 @@ public partial class SettingsWindow : Window
 
     private void RefreshUpdateState()
     {
-        var state = _island.UpdateService.Snapshot;
+        var state = _island.Update;
         UpdateVersionText.Text = state.LatestVersion is null ? $"当前版本 {state.CurrentVersion}" : $"当前 {state.CurrentVersion} · 最新 {state.LatestVersion}";
         UpdateStatusText.Text = state.Status;
         TransitionUpdateProgress(state.Progress, state.IsBusy && state.Progress > 0);
@@ -342,16 +353,16 @@ public partial class SettingsWindow : Window
         UpdateProgress.BeginAnimation(OpacityProperty, fade);
     }
 
-    private async void CheckUpdate_Click(object sender, RoutedEventArgs e) => await _island.UpdateService.CheckAsync();
-    private async void InstallUpdate_Click(object sender, RoutedEventArgs e) => await _island.UpdateService.DownloadAndInstallAsync();
+    private async void CheckUpdate_Click(object sender, RoutedEventArgs e) => await _island.CheckAsync();
+    private async void InstallUpdate_Click(object sender, RoutedEventArgs e) => await _island.DownloadAndInstallAsync();
 
-    private void ChooseProviderPath_Click(object sender, RoutedEventArgs e)
+    private async void ChooseProviderPath_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: string provider }) return;
-        var expected = provider switch { "yoyo" => "HnMagicClawUI.exe", "codex" => "ChatGPT.exe", _ => "WorkBuddy.exe" };
+        var expected = provider switch { "yoyo" => "HnMagicClawUI.exe", "codex" => "ChatGPT.exe", "deepseek" => "DeepSeek Harness.exe", "doubao" => "DoubaoWork.exe", "qwen" => "QwenWorkCN.exe", _ => "WorkBuddy.exe" };
         var dialog = new Microsoft.Win32.OpenFileDialog { Title = $"选择 {ProviderCatalog.DisplayName(provider)} 主程序", Filter = $"{expected}|{expected}|可执行文件|*.exe" };
         if (dialog.ShowDialog(this) != true) return;
-        if (_island.SetProviderExecutablePath(provider, dialog.FileName)) return;
+        if (await _island.SetProviderExecutablePathAsync(provider, dialog.FileName)) return;
         System.Windows.MessageBox.Show(this, $"请选择 {expected}。", "无法识别应用", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
@@ -621,8 +632,7 @@ public partial class SettingsWindow : Window
 
     private ImageSource ProviderIcon(string key)
     {
-        var actual = ProviderIconService.Load(key, _island.CurrentSettings);
-        if (actual is not null) return actual;
+        if (_providerIcons.TryGetValue(key, out var actual)) return actual;
         var fallback = (Geometry)FindResource(key switch
         {
             "yoyo" => "IconCircle",
@@ -630,16 +640,18 @@ public partial class SettingsWindow : Window
             "workbuddy" => "IconCoin",
             _ => "IconCircle"
         });
-        return ProviderIconService.FromGeometry(fallback);
+        var image = ProviderIconService.FromGeometry(fallback);
+        _providerIcons[key] = image;
+        return image;
     }
 
     private void PrepareSettingIcons()
     {
         var checkBoxes = new[]
         {
-            ShadowCheck, TopmostCheck, ReadyClockCheck, YoyoCheck, CodexCheck, WorkBuddyCheck, DeepSeekCheck, TrayIconCheck, StartupCheck,
+            ShadowCheck, SoftwareRenderingCheck, TopmostCheck, ReadyClockCheck, YoyoCheck, CodexCheck, WorkBuddyCheck, DeepSeekCheck, DoubaoCheck, QwenCheck, TrayIconCheck, StartupCheck,
             CodexActivityCheck, CodexLimitsCheck, YoyoCreditsCheck, WorkBuddyCreditsCheck, AppLaunchCheck,
-            HoverExpansionCheck, SpringAnimationCheck, CompletionNotificationsCheck, ConfirmationNotificationsCheck,
+            HoverExpansionCheck, CompletionNotificationsCheck, ConfirmationNotificationsCheck,
             SystemNotificationsCheck, CodexConfirmationNotificationsCheck,
             CodexResetReminderCheck, YoyoAutoCheckinCheck, YoyoLaunchForCheckinCheck, ReverseHoverCheck, FullscreenActiveOnlyCheck,
             UnchangedAutoHideCheck, ReplyFirstWhenExpandedUpCheck, AllowExpandedBeyondScreenCheck, AutoUpdateCheck
@@ -650,18 +662,7 @@ public partial class SettingsWindow : Window
                     ? ProviderIconService.FromFilledGeometry(geometry)
                     : ProviderIconService.FromGeometry(geometry);
 
-        var yoyo = ProviderIconService.Load("yoyo", _island.CurrentSettings);
-        var codex = ProviderIconService.Load("codex", _island.CurrentSettings);
-        var workBuddy = ProviderIconService.Load("workbuddy", _island.CurrentSettings);
-        var deepSeek = ProviderIconService.Load("deepseek", _island.CurrentSettings);
-        if (deepSeek is not null) DeepSeekCheck.Tag = deepSeek;
-        if (yoyo is not null)
-            foreach (var checkBox in new[] { YoyoCheck, YoyoCreditsCheck, YoyoAutoCheckinCheck, YoyoLaunchForCheckinCheck }) checkBox.Tag = yoyo;
-        if (codex is not null)
-            foreach (var checkBox in new[] { CodexCheck, CodexActivityCheck, CodexLimitsCheck, CodexResetReminderCheck, CodexConfirmationNotificationsCheck }) checkBox.Tag = codex;
-        else CodexConfirmationNotificationsCheck.Tag = CodexCheck.Tag;
-        if (workBuddy is not null)
-            foreach (var checkBox in new[] { WorkBuddyCheck, WorkBuddyCreditsCheck, ConfirmationNotificationsCheck }) checkBox.Tag = workBuddy;
+        CodexConfirmationNotificationsCheck.Tag = CodexCheck.Tag;
     }
 
     private void ProviderOrderList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -698,6 +699,7 @@ public partial class SettingsWindow : Window
 
     private void SettingsScroll_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
+        _scrollInputKind = "wheel";
         var current = SettingsScroll.VerticalOffset;
         var target = _wheelScrollTarget ?? current;
         // A reverse gesture takes effect immediately, instead of paying off the old target.
@@ -726,7 +728,7 @@ public partial class SettingsWindow : Window
         var dpi = VisualTreeHelper.GetDpi(this);
         var scale = dpi.DpiScaleX >= 1.5 ? .65 : 1;
         var pixelsRemaining = 2_000_000d;
-        foreach (var card in new FrameworkElement[] { PositionCard, AppearanceCard, ComponentCard, FeatureCard, NotificationCard, UpdateCard })
+        foreach (var card in new FrameworkElement[] { PositionCard, AppearanceCard, ComponentCard, FeatureCard, NotificationCard, PresetCard, UpdateCard, PluginCard })
         {
             var bounds = card.TransformToAncestor(SettingsScroll).TransformBounds(new Rect(card.RenderSize));
             var pixels = card.ActualWidth * card.ActualHeight * dpi.DpiScaleX * dpi.DpiScaleY * scale * scale;
@@ -750,8 +752,8 @@ public partial class SettingsWindow : Window
         if (!IsLoaded) return;
         var sections = new (System.Windows.Controls.RadioButton Nav, FrameworkElement Section)[]
         {
-            (MagicNav, MagicCard), (PositionNav, PositionCard), (AppearanceNav, AppearanceCard), (ComponentNav, ComponentCard),
-            (FeatureNav, FeatureCard), (NotificationNav, NotificationCard), (PresetNav, PresetCard), (UpdateNav, UpdateCard)
+            (PositionNav, PositionCard), (AppearanceNav, AppearanceCard), (ComponentNav, ComponentCard),
+            (FeatureNav, FeatureCard), (NotificationNav, NotificationCard), (PresetNav, PresetCard), (UpdateNav, UpdateCard), (PluginNav, PluginCard)
         };
         var active = sections.First(item=>item.Section.Visibility==Visibility.Visible).Nav;
         foreach (var item in sections)
@@ -762,6 +764,7 @@ public partial class SettingsWindow : Window
             else break;
         }
         if (SettingsScroll.VerticalOffset >= SettingsScroll.ScrollableHeight - 1) active = sections[^1].Nav;
+        if (ReferenceEquals(active, PluginNav)) EnsurePluginCatalog();
         active.IsChecked = true;
     }
 
@@ -924,7 +927,7 @@ public partial class SettingsWindow : Window
         Resources["SettingsSecondaryForeground"] = secondary;
         TitleText.Foreground = primary; SubtitleText.Foreground = secondary;
         NavTitle.Foreground = primary; NavSubtitle.Foreground = secondary;
-        MagicCard.Background = card; PresetCard.Background = card; AppearanceCard.Background = card; ComponentCard.Background = card; FeatureCard.Background = card; NotificationCard.Background = card; UpdateCard.Background = card; PositionCard.Background = card;
+        PresetCard.Background = card; AppearanceCard.Background = card; ComponentCard.Background = card; FeatureCard.Background = card; NotificationCard.Background = card; UpdateCard.Background = card; PositionCard.Background = card;
         PreviewSurface.Background = Brush(light ? "#EEF1F7" : "#111620");
         PreviewIsland.Background = Brush(light ? "#F4FFFFFF" : "#EB0E121C");
         PreviewIsland.BorderBrush = Brush(light ? "#24182033" : "#1AFFFFFF");
@@ -937,7 +940,7 @@ public partial class SettingsWindow : Window
     {
         var current = _island.CurrentSettings;
         current.SettingsNavigationCollapsed = !current.SettingsNavigationCollapsed;
-        AppSettings.Save(current);
+        _island.SaveNavigation();
         TransitionNavigationLayout(true);
     }
 
@@ -963,7 +966,7 @@ public partial class SettingsWindow : Window
         }
         NavigationBrand.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
         NavigationBrand.Margin = new Thickness(4, 0, 0, 26);
-        foreach (var nav in new[] { MagicNav, PositionNav, AppearanceNav, ComponentNav, FeatureNav, NotificationNav, PresetNav, UpdateNav })
+        foreach (var nav in new[] { PositionNav, AppearanceNav, ComponentNav, FeatureNav, NotificationNav, PresetNav, UpdateNav, PluginNav })
         {
             var content = (StackPanel)nav.Content;
             labels.Add((FrameworkElement)content.Children[1]);
@@ -1000,6 +1003,13 @@ public partial class SettingsWindow : Window
         if (sender is not FrameworkElement { Tag: string target } || FindName(target) is not FrameworkElement section)
             return;
 
+        ScrollToSection(section);
+    }
+
+    private void ScrollToSection(FrameworkElement section)
+    {
+        if (ReferenceEquals(section, PluginCard)) EnsurePluginCatalog();
+        _scrollInputKind = "navigation";
         _wheelScrollTarget = null;
         var position = section.TransformToAncestor(SettingsScroll).Transform(new System.Windows.Point(0, 0));
         var destination = Math.Clamp(SettingsScroll.VerticalOffset + position.Y - 18, 0, SettingsScroll.ScrollableHeight);
@@ -1011,32 +1021,18 @@ public partial class SettingsWindow : Window
         });
     }
 
-    private double AnimatedScrollOffset
-    {
-        get => (double)GetValue(AnimatedScrollOffsetProperty);
-        set => SetValue(AnimatedScrollOffsetProperty, value);
-    }
-
     private void AnimateSettingsScroll(double destination, double milliseconds, IEasingFunction easing)
     {
-        var version = ++_scrollAnimationVersion;
-        var current = SettingsScroll.VerticalOffset;
-        BeginAnimation(AnimatedScrollOffsetProperty, null);
-        AnimatedScrollOffset = destination;
-        var animation = new DoubleAnimation(current, destination, TimeSpan.FromMilliseconds(milliseconds)) { EasingFunction = easing };
-        animation.Completed += (_, _) =>
-        {
-            if (version != _scrollAnimationVersion) return;
-            BeginAnimation(AnimatedScrollOffsetProperty, null);
-            _wheelScrollTarget = null;
-        };
-        BeginAnimation(AnimatedScrollOffsetProperty, animation, HandoffBehavior.SnapshotAndReplace);
-    }
-
-    private static void OnAnimatedScrollOffsetChanged(DependencyObject source, DependencyPropertyChangedEventArgs args)
-    {
-        if (source is SettingsWindow window)
-            window.SettingsScroll.ScrollToVerticalOffset((double)args.NewValue);
+        _scrollMotionFrom = SettingsScroll.VerticalOffset;
+        _scrollMotionTo = Math.Clamp(destination, 0, SettingsScroll.ScrollableHeight);
+        if (Math.Abs(_scrollMotionTo - _scrollMotionFrom) < .1) { StopSettingsScrollMotion(); return; }
+        _scrollMotionMilliseconds = Math.Max(1, milliseconds);
+        _scrollMotionEasing = easing;
+        _scrollMotionStart = _scrollLastTick = Stopwatch.GetTimestamp();
+        _scrollMotionTicks = 0; _scrollLargestGap = 0;
+        // Do not assign the destination before starting; ScrollViewer queues offset
+        // commands, and a final-offset command can be presented ahead of the first frame.
+        _scrollMotionTimer.Start();
     }
 
     private static bool SystemUsesLightTheme()

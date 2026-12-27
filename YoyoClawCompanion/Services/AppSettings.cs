@@ -18,11 +18,14 @@ internal sealed class IslandSettings
     public bool ShowCodex { get; set; } = true;
     public bool ShowWorkBuddy { get; set; } = true;
     public bool ShowDeepSeek { get; set; } = true;
+    public bool ShowDoubao { get; set; } = true;
+    public bool ShowQwen { get; set; } = true;
     public string[] SuppressedOfflineProviders { get; set; } = [];
     public bool ShowShadow { get; set; } = true;
-    public bool EnableMagicAdaptation { get; set; }
-    public double MagicNotificationSeconds { get; set; } = 8;
-    public int MagicBlinkPeriodMs { get; set; } = 700;
+    public bool UseSoftwareRendering { get; set; }
+    public string SettingsInterfaceMode { get; set; } = "classic";
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string,JsonElement>? AdditionalOptions {get;set;}
     public bool ShowClockWhenReady { get; set; }
     public bool ShowTrayIcon { get; set; } = true;
     public bool StartWithWindows { get; set; }
@@ -39,7 +42,6 @@ internal sealed class IslandSettings
     public bool LaunchYoyoForAutoCheckin { get; set; }
     public bool EnableAppLaunch { get; set; } = true;
     public bool EnableHoverExpansion { get; set; } = true;
-    public bool EnableSpringAnimation { get; set; } = true;
     public bool EnableCompletionNotifications { get; set; } = true;
     public bool EnableConfirmationNotifications { get; set; } = true;
     public bool EnableCodexConfirmationNotifications { get; set; } = true;
@@ -68,23 +70,33 @@ internal sealed class IslandSettings
     public string? CodexExecutablePath { get; set; }
     public string? WorkBuddyExecutablePath { get; set; }
     public string? DeepSeekExecutablePath { get; set; }
+    public string? DoubaoExecutablePath { get; set; }
+    public string? QwenExecutablePath { get; set; }
 
     internal void NormalizeInteraction()
     {
-        MagicNotificationSeconds = double.IsFinite(MagicNotificationSeconds) ? Math.Clamp(MagicNotificationSeconds, 3, 30) : 8;
-        MagicBlinkPeriodMs = Math.Clamp(MagicBlinkPeriodMs, 350, 1400);
+        AdditionalOptions?.Remove("EnableSpringAnimation");
+        SettingsInterfaceMode = SettingsInterfaceMode == "native" ? "native" : "classic";
         HoverDelayMs = NormalizeHoverDelay(HoverDelayMs);
         TextSize = double.IsFinite(TextSize) ? Math.Clamp(TextSize, MinimumTextSize, 16) : MinimumTextSize;
     }
 
     internal static double NormalizeHoverDelay(double value)
         => double.IsFinite(value) ? Math.Clamp(Math.Round(value / 5, MidpointRounding.AwayFromZero) * 5, 20, 130) : 70;
+    internal IslandSettings CopyForSettingsEdit()
+    {
+        var copy = (IslandSettings)MemberwiseClone();
+        copy.AdditionalOptions = AdditionalOptions is null ? null : new(AdditionalOptions);
+        return copy;
+    }
 }
 
 internal static class AppSettings
 {
-    private static readonly string DirectoryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "YoyoClawCompanion");
-    private static readonly string FilePath = Path.Combine(DirectoryPath, "settings.json");
+    internal static string? TestDirectoryOverride;
+    internal static string StorageDirectory => TestDirectoryOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "YoyoClawCompanion");
+    private static string DirectoryPath => StorageDirectory;
+    private static string FilePath => Path.Combine(DirectoryPath, "settings.json");
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     private static readonly object SaveGate = new();
     private static long _saveVersion;
@@ -155,8 +167,9 @@ internal sealed class SettingsPresetSlot
 
 internal static class SettingsPresetStore
 {
-    private static readonly string DirectoryPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "YoyoClawCompanion");
-    private static readonly string FilePath = Path.Combine(DirectoryPath, "presets.json");
+    internal static IslandSettings CaptureForSave(IslandSettings current) => Snapshot(current);
+    private static string DirectoryPath => AppSettings.StorageDirectory;
+    private static string FilePath => Path.Combine(DirectoryPath, "presets.json");
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
     public static IReadOnlyList<SettingsPresetSlot> Load()
@@ -205,9 +218,14 @@ internal static class SettingsPresetStore
         applied.CodexExecutablePath = current.CodexExecutablePath;
         applied.WorkBuddyExecutablePath = current.WorkBuddyExecutablePath;
         applied.DeepSeekExecutablePath = current.DeepSeekExecutablePath;
+        applied.DoubaoExecutablePath = current.DoubaoExecutablePath;
+        applied.QwenExecutablePath = current.QwenExecutablePath;
         applied.SuppressedOfflineProviders = current.SuppressedOfflineProviders;
         applied.IgnoredNotificationTitles = current.IgnoredNotificationTitles;
         applied.SettingsNavigationCollapsed = current.SettingsNavigationCollapsed;
+        // Rendering is a process preference, not part of a visual preset.
+        applied.UseSoftwareRendering = current.UseSoftwareRendering;
+        applied.SettingsInterfaceMode = current.SettingsInterfaceMode;
         applied.SettingCardOrders = current.SettingCardOrders;
         applied.NormalizeInteraction();
         return applied;
@@ -220,8 +238,12 @@ internal static class SettingsPresetStore
         snapshot.CodexExecutablePath = null;
         snapshot.WorkBuddyExecutablePath = null;
         snapshot.DeepSeekExecutablePath = null;
+        snapshot.DoubaoExecutablePath = null;
+        snapshot.QwenExecutablePath = null;
         snapshot.SuppressedOfflineProviders = [];
         snapshot.IgnoredNotificationTitles = [];
+        snapshot.UseSoftwareRendering = false;
+        snapshot.SettingsInterfaceMode = "classic";
         return snapshot;
     }
 

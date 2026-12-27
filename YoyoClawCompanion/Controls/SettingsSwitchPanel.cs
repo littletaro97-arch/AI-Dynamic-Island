@@ -29,6 +29,7 @@ public sealed class SettingsSwitchPanel : Panel
     private int ColumnCount => Math.Max(1, Columns);
     public event EventHandler? EditRequested;
     public event EventHandler? OrderChanged;
+    private FrameworkElement[] VisibleItems => InternalChildren.Cast<FrameworkElement>().Where(child => child.Visibility != Visibility.Collapsed).ToArray();
     public IEnumerable<string> Order => InternalChildren.Cast<FrameworkElement>().Select(Key);
 
     public SettingsSwitchPanel()
@@ -65,15 +66,16 @@ public sealed class SettingsSwitchPanel : Panel
     protected override Size MeasureOverride(Size available)
     {
         var width = double.IsInfinity(available.Width) ? 600 : available.Width;
-        foreach (UIElement child in InternalChildren) child.Measure(new Size(width/ColumnCount,double.PositiveInfinity));
-        return new Size(width,Math.Ceiling(InternalChildren.Count/(double)ColumnCount)*72);
+        foreach (UIElement child in VisibleItems) child.Measure(new Size(width/ColumnCount,double.PositiveInfinity));
+        return new Size(width,Math.Ceiling(VisibleItems.Length/(double)ColumnCount)*72);
     }
 
     protected override Size ArrangeOverride(Size final)
     {
-        for (int i=0;i<InternalChildren.Count;i++)
+        var visible = VisibleItems;
+        for (int i=0;i<visible.Length;i++)
         {
-            var child = (FrameworkElement)InternalChildren[i];
+            var child = visible[i];
             child.Arrange(new Rect(i%ColumnCount*final.Width/ColumnCount,i/ColumnCount*72,final.Width/ColumnCount,
                 child is ExpandableSettingCard card ? card.Height+10 : 72));
         }
@@ -170,10 +172,11 @@ public sealed class SettingsSwitchPanel : Panel
         if (!expanded && _covered is null) return;
         RestoreCovered();
         if (!expanded) return;
-        var indexOfCard = InternalChildren.IndexOf(card);
+        var visible = VisibleItems;
+        var indexOfCard = Array.IndexOf(visible, card);
         var next = indexOfCard+ColumnCount;
-        if (next < InternalChildren.Count) _covered = (FrameworkElement)InternalChildren[next];
-        else if (indexOfCard/ColumnCount == (InternalChildren.Count-1)/ColumnCount && Parent is StackPanel parent)
+        if (indexOfCard >= 0 && next < visible.Length) _covered = visible[next];
+        else if (indexOfCard/ColumnCount == (visible.Length-1)/ColumnCount && Parent is StackPanel parent)
         {
             var index = parent.Children.IndexOf(this)+1;
             if (index < parent.Children.Count) _covered = parent.Children[index] as FrameworkElement;
@@ -255,8 +258,10 @@ public sealed class SettingsSwitchPanel : Panel
                 && new Rect(RenderSize).Contains(position))
             {
                 var column = Math.Clamp((int)(position.X / (ActualWidth / ColumnCount)), 0, ColumnCount - 1);
-                var target = Math.Clamp((int)(position.Y/72)*ColumnCount+column,0,Children.Count-1);
-                MoveItem(item,target);
+                var visible = VisibleItems;
+                if (visible.Length == 0) return;
+                var target = Math.Clamp((int)(position.Y/72)*ColumnCount+column,0,visible.Length-1);
+                MoveItem(item,Children.IndexOf(visible[target]));
             }
             _candidate = null;
             ReleaseGrabbed();

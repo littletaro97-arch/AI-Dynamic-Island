@@ -15,7 +15,11 @@ public partial class MainWindow
     private readonly DispatcherTimer _displayChangeTimer = new() { Interval = TimeSpan.FromMilliseconds(280) };
     internal event EventHandler? DisplaysChanged;
 
-    internal IReadOnlyList<DisplayInfo> ConnectedDisplays => NativeWindow.GetDisplays();
+    // The diagnostic renderer exercises the same placement and acknowledgement
+    // code against a virtual monitor completely outside the interactive desktop.
+    internal IReadOnlyList<DisplayInfo> ConnectedDisplays => _renderOffscreen
+        ? [new DisplayInfo("offscreen", "test", true, new Rect(-24000, -18000, 3200, 1800))]
+        : NativeWindow.GetDisplays();
     internal DisplayPosition PositionForDisplay(DisplayInfo display)
     {
         if (display.IsPrimary)
@@ -49,6 +53,7 @@ public partial class MainWindow
         {
             _displayChangeTimer.Stop();
             RestorePreferredDisplay(true);
+            _renderOutput?.Send(new RenderReply("displays"));
             DisplaysChanged?.Invoke(this, EventArgs.Empty);
         };
         Closed += (_, _) => { ++_displayMoveVersion; _displayChangeTimer.Stop(); SystemEvents.DisplaySettingsChanged -= OnDisplaysChanged; };
@@ -80,6 +85,7 @@ public partial class MainWindow
 
     internal void GoToDisplay(DisplayInfo display)
     {
+        if (IsRenderHost) { _renderer?.Send(new("display", Display: display.Id)); return; }
         if (_displayPlacementsInitialized) SavePosition();
         _settings.PreferredDisplayId = display.IsPrimary ? DisplayPlacement.PrimaryId : display.Id;
         TransitionDisplayPlacement(display, PositionForDisplay(display), true);
@@ -87,6 +93,7 @@ public partial class MainWindow
 
     internal void MoveToDisplayPreset(string preset, DisplayInfo display)
     {
+        if (IsRenderHost) { _renderer?.Send(new("move", Display: display.Id, Text: preset)); return; }
         if (_displayPlacementsInitialized) SavePosition();
         var position = PositionForDisplay(display);
         position.Preset = NormalizePositionPreset(preset);
@@ -105,6 +112,7 @@ public partial class MainWindow
 
     internal void NudgeDisplayPosition(DisplayInfo display, double horizontal, double vertical)
     {
+        if (IsRenderHost) { _renderer?.Send(new("nudge", Display: display.Id, X: horizontal, Y: vertical)); return; }
         if (_displayPlacementsInitialized) SavePosition();
         var position = PositionForDisplay(display);
         var target = DisplayPlacement.Target(display.Bounds, GetIslandScreenPixelBounds().Size, position);

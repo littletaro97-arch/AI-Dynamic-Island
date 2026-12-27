@@ -11,14 +11,17 @@
     <ApplicationIcon>Assets\App.ico</ApplicationIcon>
     <AssemblyTitle>AI Dynamic Island</AssemblyTitle>
     <Product>AI Dynamic Island</Product>
-    <Version>0.8.0</Version>
-    <AssemblyVersion>0.8.0.0</AssemblyVersion>
-    <FileVersion>0.8.0.0</FileVersion>
+    <Version>0.9.2</Version>
+    <AssemblyVersion>0.9.2.0</AssemblyVersion>
+    <FileVersion>0.9.2.0</FileVersion>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <ItemGroup>
+    <Content Include="../docs/NATIVE-SETTINGS-SWITCHING.md"><Link>设置界面切换说明.md</Link><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory><ExcludeFromSingleFile>true</ExcludeFromSingleFile></Content>
     <Content Include="..\harness-bridge\*.mjs"><Link>harness-bridge\%(Filename)%(Extension)</Link><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory><ExcludeFromSingleFile>true</ExcludeFromSingleFile></Content>
     <Resource Include="Assets\App.ico" />
+    <EmbeddedResource Include="../docs/plugin-catalog.json" LogicalName="Island.PluginCatalog.json" />
     <Content Include="..\THIRD_PARTY_NOTICES\YOYOClawCheckin-LICENSE.txt">
       <Link>THIRD_PARTY_NOTICES\YOYOClawCheckin-LICENSE.txt</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -34,15 +37,11 @@
     </Content>
   </ItemGroup>
 
-  <PropertyGroup><MagicAdapterBuildOutput Condition="'$(MagicAdapterBuildOutput)' == ''">..\MagicStatusbarAdapter\bin\$(Configuration)\net8.0-windows10.0.19041.0</MagicAdapterBuildOutput></PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="..\MagicStatusbarAdapter\MagicStatusbarAdapter.csproj" ReferenceOutputAssembly="false" />
-    <Content Include="$(MagicAdapterBuildOutput)\MagicStatusbarAdapter.dll"><Link>MagicStatusbarAdapter.dll</Link><ExcludeFromSingleFile>true</ExcludeFromSingleFile><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory></Content>
-    <Content Include="..\MagicStatusbarAdapter\native\MagicBarLayout.dll"><Link>MagicBarLayout.dll</Link><ExcludeFromSingleFile>true</ExcludeFromSingleFile><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory></Content>
-  </ItemGroup>
+  <ItemGroup><ProjectReference Include="../Island.PluginContracts/Island.PluginContracts.csproj" /><ProjectReference Include="../Island.NativeSettings/Island.NativeSettings.csproj" /></ItemGroup>
   <Target Name="VerifyExternalBridgePayload" AfterTargets="Publish">
     <Error Condition="!Exists('$(PublishDir)magicore-bridge\status.mjs')" Text="发布缺少外部 Magicore status.mjs，不能交付。" />
     <Error Condition="!Exists('$(PublishDir)magicore-bridge\node_modules\@magicore\sdk\package.json')" Text="发布缺少外部 Magicore SDK，不能交付。" />
     <Error Condition="!Exists('$(PublishDir)THIRD_PARTY_NOTICES\YOYOClawCheckin-LICENSE.txt')" Text="发布缺少第三方许可，不能交付。" />
   </Target>
+<ItemGroup><EmbeddedResource Include="../plugins/legacy-wake.json" LogicalName="Island.LegacyWake.json" /></ItemGroup>
 </Project>

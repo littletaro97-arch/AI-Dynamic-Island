@@ -1,0 +1,51 @@
+<Border x:Class="YoyoClawCompanion.Controls.PluginSettingsCard"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Background="{DynamicResource SettingsPopupBackground}" BorderBrush="{DynamicResource SettingsInputBorder}"
+        BorderThickness="1" CornerRadius="16" Padding="20" Margin="0,0,0,14">
+    <Border.Resources>
+        <Style x:Key="PluginToggle" TargetType="CheckBox">
+            <Setter Property="Width" Value="48"/><Setter Property="Height" Value="30"/><Setter Property="Margin" Value="0"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+                <Border x:Name="Track" Background="#AAB2C0" CornerRadius="15" Padding="3">
+                    <VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="CheckStates"><VisualStateGroup.Transitions><VisualTransition GeneratedDuration="0:0:0.16"/></VisualStateGroup.Transitions>
+                        <VisualState x:Name="Unchecked"><Storyboard><DoubleAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" To="0" Duration="0"/><ColorAnimation Storyboard.TargetName="Track" Storyboard.TargetProperty="(Border.Background).(SolidColorBrush.Color)" To="#AAB2C0" Duration="0"/></Storyboard></VisualState>
+                        <VisualState x:Name="Checked"><Storyboard><DoubleAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" To="18" Duration="0"/><ColorAnimation Storyboard.TargetName="Track" Storyboard.TargetProperty="(Border.Background).(SolidColorBrush.Color)" To="#43A878" Duration="0"/></Storyboard></VisualState>
+                        <VisualState x:Name="Indeterminate"/>
+                    </VisualStateGroup></VisualStateManager.VisualStateGroups>
+                    <Ellipse x:Name="Knob" Width="24" Height="24" Fill="White" HorizontalAlignment="Left"><Ellipse.RenderTransform><TranslateTransform/></Ellipse.RenderTransform></Ellipse>
+                </Border><ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter TargetName="Track" Property="Opacity" Value=".45"/></Trigger></ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+    </Border.Resources>
+    <StackPanel>
+        <Grid x:Name="HeaderGrid"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Button x:Name="HeaderButton" Foreground="{DynamicResource SettingsHintForeground}" Background="Transparent" BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" FocusVisualStyle="{x:Null}">
+                <Button.Template><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}"><ContentPresenter/></Border></ControlTemplate></Button.Template>
+                <Grid ClipToBounds="True"><Grid.ColumnDefinitions><ColumnDefinition Width="48"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Border x:Name="IconTile" Width="44" Height="44" CornerRadius="12" Background="#43A878"><Image x:Name="PluginIcon" Margin="7" Stretch="Uniform"/></Border>
+                    <StackPanel x:Name="MetadataPanel" Grid.Column="1" Margin="12,0,14,0" VerticalAlignment="Center">
+                        <WrapPanel><TextBlock x:Name="NameText" MaxWidth="230" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/><Border Background="{DynamicResource SettingsInputBackground}" CornerRadius="6" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center"><TextBlock x:Name="VersionText" FontSize="12" Foreground="{DynamicResource SettingsSecondaryForeground}"/></Border></WrapPanel>
+                        <TextBlock x:Name="DescriptionText" Foreground="{DynamicResource SettingsSecondaryForeground}" TextWrapping="Wrap" FontSize="12.5" Margin="0,5,0,0"/>
+                    </StackPanel>
+                </Grid>
+            </Button>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center"><CheckBox x:Name="EnableToggle" Style="{StaticResource PluginToggle}"/><Button x:Name="InstallButton" Style="{DynamicResource ActionButton}" Margin="0"/></StackPanel>
+            <Button x:Name="ExpandButton" Grid.Column="2" Width="26" Height="32" Padding="5" Margin="8,0,0,0" Background="Transparent" BorderThickness="0" VerticalAlignment="Center">
+                <Button.Template><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border></ControlTemplate></Button.Template>
+                <Path Data="{DynamicResource IconArrowUp}" Stroke="{DynamicResource SettingsSecondaryForeground}" StrokeThickness="2" Stretch="Uniform" Width="12" Height="7" RenderTransformOrigin=".5,.5"><Path.RenderTransform><RotateTransform x:Name="ChevronRotation" Angle="180"/></Path.RenderTransform></Path>
+            </Button>
+        </Grid>
+        <Border x:Name="DetailsHost" Visibility="Collapsed" Height="0" Opacity="0" ClipToBounds="True" IsHitTestVisible="False">
+            <StackPanel x:Name="DetailsBody">
+                <Border Height="1" Background="{DynamicResource SettingsInputBorder}" Margin="0,18,0,16"/>
+                <Grid Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Text="当前状态" Foreground="{DynamicResource SettingsSecondaryForeground}" Margin="0,0,20,0"/><TextBlock x:Name="StatusText" Grid.Column="1" TextAlignment="Right" TextWrapping="Wrap" FontWeight="SemiBold"/></Grid>
+                <StackPanel x:Name="OptionsPanel"/>
+                <Grid Margin="0,14,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="可随时停用或卸载。" Foreground="{DynamicResource SettingsSecondaryForeground}" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
+                    <Button x:Name="UpdateButton" Grid.Column="1" Style="{DynamicResource ActionButton}" Margin="0,0,8,0"/>
+                    <Button x:Name="RemoveButton" Grid.Column="2" Content="卸载" Style="{DynamicResource ActionButton}" Background="#12F2686F" Foreground="#E5534B" BorderThickness="0" Margin="0"/>
+                </Grid>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</Border>

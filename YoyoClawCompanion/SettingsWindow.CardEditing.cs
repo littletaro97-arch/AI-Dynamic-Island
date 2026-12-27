@@ -25,7 +25,7 @@ public partial class SettingsWindow
                 var current = _island.CurrentSettings;
                 current.SettingCardOrders ??= new();
                 current.SettingCardOrders[panel.Name] = panel.Order.ToArray();
-                AppSettings.Save(current);
+                _island.SaveOrder(panel.Name);
             };
             foreach (FrameworkElement item in panel.Children)
                 if (item is not ExpandableSettingCard) _settingHints.Add(new SettingCardHint(item));

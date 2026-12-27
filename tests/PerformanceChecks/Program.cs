@@ -12,7 +12,7 @@ using System.Windows.Threading;
 using YoyoClawCompanion;
 using YoyoClawCompanion.Services;
 
-class Program
+partial class Program
 {
     // WPF schedules OnStartup when the dispatcher first pumps, even without Run().
     // Do not enter the product's single-instance/IPC/startup-registration path.
@@ -36,10 +36,29 @@ class Program
 
     [STAThread] static void Main(string[] args)
     {
+        if (args.FirstOrDefault() == "--isolation") { Isolation(int.Parse(args[1])); return; }
+        if (args.FirstOrDefault() == "--surface") { Surface(args[1]); return; }
+        if (args.FirstOrDefault() == "--paired-poll") { PairedPoll(); return; }
+        if (args.FirstOrDefault() == "--poll-cost") { PollCost(); return; }
+        if (args.FirstOrDefault() == "--hosted-memory") { HostedMemory(args); return; }
+        if (args.FirstOrDefault() == "--office-checks") { OfficeChecks(args); return; }
+        if (args.FirstOrDefault() == "--log-load") { LogLoad(args[1]); return; }
+        if (args.FirstOrDefault() is "--classic-settings" or "--island-renderer") { ClassicWorker(args); return; }
+        if (args.FirstOrDefault() == "--classic-checks") { ClassicChecks(args); return; }
+        if (args.FirstOrDefault() == "--render-checks") { RendererChecks(args); return; }
+        if (args.FirstOrDefault() == "--handoff") { Handoff(args[1],args); return; }
+        if (args.FirstOrDefault() == "--wb-load") { WorkBuddyLoad(); return; }
+        if (args.FirstOrDefault() == "--provider-signals") { ProviderSignals(args.Contains("--live")); return; }
         if (args.FirstOrDefault() == "--child") { Child(args[1]); return; }
-        if (args.FirstOrDefault() == "--benchmark") { Benchmark(args[1], args[2]); return; }
+        if (args.FirstOrDefault() == "--benchmark")
+        {
+            if (args.Contains("--software")) RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+            Benchmark(args[1], args[2]); return;
+        }
         if (args.FirstOrDefault() == "--quota") { Quota(args[1]); return; }
         if (args.FirstOrDefault() == "--monitor") { Monitor(args[1]); return; }
+        if (args.FirstOrDefault() == "--memory-lifecycle") { MemoryLifecycle(args[1], args); return; }
+        if (args.FirstOrDefault() == "--shadow-lifecycle") { ShadowLifecycle(); return; }
         if (args.FirstOrDefault() == "--native")
         {
             using var process = Process.GetProcessById(int.Parse(args[1])); process.Refresh();
@@ -204,16 +223,14 @@ class Program
         Assert(cards.All(name => ((FrameworkElement)settingsWindow.FindName(name)).CacheMode is null), "idle settings releases temporary raster caches");
         smoothScroll.ScrollToVerticalOffset(300); Pump(50);
         Assert(cards.Any(name => ((FrameworkElement)settingsWindow.FindName(name)).CacheMode is BitmapCache), "visible moving settings cards use bounded raster caches");
-        Set(main, "_settingsWindow", settingsWindow);
         settingsWindow.WindowState = WindowState.Minimized; Pump(50);
         Assert(cards.All(name => ((FrameworkElement)settingsWindow.FindName(name)).CacheMode is null), "minimized settings releases all scroll caches");
-        Call(main, "OpenHome"); Pump(100);
-        Assert(settingsWindow.WindowState == WindowState.Normal && settingsWindow.IsVisible
-            && ReferenceEquals(typeof(MainWindow).GetField("_settingsWindow", Flags)!.GetValue(main), settingsWindow),
+        settingsWindow.RestoreSettings(); Pump(100);
+        Assert(settingsWindow.WindowState == WindowState.Normal && settingsWindow.IsVisible,
             "opening settings restores the same minimized window");
-        settingsWindow.Hide(); Call(main, "OpenHome"); Pump(60);
+        settingsWindow.Hide(); settingsWindow.RestoreSettings(); Pump(60);
         Assert(settingsWindow.IsVisible, "opening settings restores an existing hidden window");
-        settingsWindow.WindowState = WindowState.Maximized; Call(main, "OpenHome");
+        settingsWindow.WindowState = WindowState.Maximized; settingsWindow.RestoreSettings();
         Assert(settingsWindow.WindowState == WindowState.Maximized, "opening visible settings preserves maximized state");
         settingsWindow.WindowState = WindowState.Normal;
         var switchDisplay = (Button)settingsWindow.FindName("SwitchDisplayButton");
@@ -253,7 +270,7 @@ class Program
         Assert(primary.HasAnimatedProperties, "restored visible preset resumes animation");
         scroll.ScrollToTop(); Pump(150);
         Assert(!primary.HasAnimatedProperties && ((UIElement)settingsWindow.FindName("Preset1NameClone")).Visibility == Visibility.Collapsed, "scrolling preset out of viewport stops both copies");
-        settingsWindow.Close(); Set(main, "_settingsWindow", null);
+        settingsWindow.Close();
         main.Show(); Pump(100);
         Set(main, "_isBalanceSummary", true);
         ((TextBlock)main.FindName("SummaryText")).Text = new string('测', 80);
@@ -325,13 +342,13 @@ class Program
         Property(settings, "ShowShadow", !scenario.EndsWith("no-shadow"));
         Property(settings, "IslandWidth", 375d); Property(settings, "TextSize", 11.2d);
         Call(main, "ApplySettings", settings, false, false, false);
-        main.Left = 20; main.Top = 40; main.ShowInTaskbar = false; main.Show();
+        main.Left = 20; main.Top = 40; main.ShowInTaskbar = false; main.ShowActivated = false; main.Show();
         Call(main, "SetPlainSummary", "受控性能测试", null, false);
         Window? window = null;
         if (scenario is "settings" or "settings-short" or "presets" or "settings-scroll")
         {
             window = (Window)Activator.CreateInstance(typeof(SettingsWindow), Flags, null, new object[] { main }, null)!;
-            Set(window, "_loading", true); window.ShowInTaskbar = false; window.Show();
+            Set(window, "_loading", true); window.ShowInTaskbar = false; window.ShowActivated = false; window.Show();
             for (var slot = 1; slot <= 3 && scenario is not ("settings-short" or "settings-scroll"); slot++)
             {
                 var label = new string('测', 80);
@@ -405,7 +422,8 @@ class Program
             lastRender = time;
         };
         EventHandler layoutHandler = (_, _) => layoutCount++;
-        CompositionTarget.Rendering += renderHandler;
+        var observeRendering = scenario.StartsWith("marquee") || scenario == "settings-scroll";
+        if (observeRendering) CompositionTarget.Rendering += renderHandler;
         if (window is not null) window.LayoutUpdated += layoutHandler;
         for (var i = 0; i < 15; i++)
         {
@@ -416,10 +434,11 @@ class Program
             previousCpu = currentCpu; previousTime = now;
         }
         watch.Stop(); scrollTimer?.Stop();
-        CompositionTarget.Rendering -= renderHandler;
+        if (observeRendering) CompositionTarget.Rendering -= renderHandler;
         if (window is not null) window.LayoutUpdated -= layoutHandler;
         var cpuAverage = (process.TotalProcessorTime - cpu).TotalSeconds / watch.Elapsed.TotalSeconds / Environment.ProcessorCount * 100;
-        var result = new { scenario, configuration = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration,
+        var result = new { scenario, software = RenderOptions.ProcessRenderMode == System.Windows.Interop.RenderMode.SoftwareOnly,
+            observeRendering, configuration = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration,
             logicalProcessors = Environment.ProcessorCount, renderTier = RenderCapability.Tier >> 16, dpi = VisualTreeHelper.GetDpi(main).PixelsPerInchX,
             elapsedSeconds = watch.Elapsed.TotalSeconds, cpuAverage, samples,
             layoutCount, renderIntervals = frameGaps.Count, renderGapP95Ms = frameGaps.Count == 0 ? 0 : frameGaps.Order().ElementAt((int)((frameGaps.Count - 1) * .95)),

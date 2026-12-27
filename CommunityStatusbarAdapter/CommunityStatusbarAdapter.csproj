@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0-windows10.0.19041.0</TargetFramework><UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><Version>0.3.8</Version></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Island.PluginContracts/Island.PluginContracts.csproj" />
+    <!-- Share the tested, platform-independent status/notification state machine. -->
+    <Compile Include="../MagicStatusbarAdapter/MagicIconService.cs" Link="Shared/MagicIconService.cs" />
+    <Compile Include="../MagicStatusbarAdapter/StatusModel.cs" Link="Shared/StatusModel.cs" />
+    <Compile Include="../MagicStatusbarAdapter/ProviderLabels.cs" Link="Shared/ProviderLabels.cs" />
+    <EmbeddedResource Include="frontend/toolbar.css" />
+    <Compile Include="../integrations/toolbar-extension-v1/*.cs" Link="ExtensionProtocol/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

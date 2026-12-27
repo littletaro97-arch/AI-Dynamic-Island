@@ -1,0 +1,38 @@
+{
+  "Id": "magic-community",
+  "Name": "Magic 视界社区版适配",
+  "Description": "通过 Magic.ToolbarExtension/1 嵌入社区版原生顶部栏；在顶部栏右键「模块」中启用 AI Dynamic Island。保留旧版 Seelen 支持。",
+  "Version": "0.3.8",
+  "ApiVersion": 1,
+  "MinimumHostVersion": "0.9.1",
+  "EntryAssembly": "CommunityStatusbarAdapter.dll",
+  "EntryType": "CommunityStatusbarAdapter.CommunityViewPlugin",
+  "StartupProcess": "MagicCommunity",
+  "RequiresTargetApplication": true,
+  "Settings": [
+    {
+      "Key": "notificationSeconds",
+      "Title": "通知每轮显示时长",
+      "Kind": "number",
+      "Default": 8,
+      "Minimum": 3,
+      "Maximum": 30,
+      "Step": 1,
+      "Unit": "秒"
+    },
+    {
+      "Key": "blinkPeriodMs",
+      "Title": "提醒闪烁周期",
+      "Kind": "number",
+      "Default": 700,
+      "Minimum": 350,
+      "Maximum": 1400,
+      "Step": 50,
+      "Unit": "毫秒（越短越快）"
+    }
+  ],
+  "Files": {},
+  "PayloadFiles": [
+    "CommunityStatusbarAdapter.dll"
+  ]
+}

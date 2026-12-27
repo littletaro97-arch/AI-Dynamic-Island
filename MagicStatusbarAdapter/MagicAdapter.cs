@@ -7,6 +7,14 @@ public sealed class MagicAdapter
     private readonly StatusForm form;
     public MagicAdapter(Action<string> launch,Action settings,Action disable,Func<string,Task<string?>> openNotice,long barHandle,Action<string,int,int> menu,Func<string,string,string,Task> mute){form=new(launch,settings,disable,openNotice,barHandle,menu,mute);form.Show();}
     public void Configure(string json)=>form.Configure(json);
+    public static long FindToolbar() => MagicEnvironment.FindBar().ToInt64();
+    public void UpdateStatus(string label,string value,string shortValue,string state="idle")
+    {
+        if(string.IsNullOrWhiteSpace(label)||label.Length>32||value.Length>128||shortValue.Length>32||
+           (label+value+shortValue).Any(char.IsControl)||state is not ("idle" or "busy" or "offline" or "attention"))
+            throw new ArgumentException("Invalid single-line toolbar status");
+        form.UpdateCustom(new(label,value,shortValue,state,null));
+    }
     public void Update(string json)=>form.Update(json);
     public void NotifySystem(string source,string title,string body,string key,string appId)=>form.NotifySystem(source,title,body,key,appId);
     public void Notify(string source,string title,string body,string key)=>form.Notify(source,title,body,key);

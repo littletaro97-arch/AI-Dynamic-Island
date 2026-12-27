@@ -15,15 +15,19 @@ class Program
     static void Assert(bool value,string name) { if(!value) throw new Exception(name); Console.WriteLine("PASS "+name); }
     [STAThread] static void Main()
     {
+        YoyoClawCompanion.Services.AppSettings.TestDirectoryOverride = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "IslandSettingsChecks-" + Guid.NewGuid().ToString("N"));
         var app=new ControlTestApp { ShutdownMode=ShutdownMode.OnExplicitShutdown }; typeof(App).GetMethod("InitializeComponent",Flags)?.Invoke(app,null);
         var main=new MainWindow();
         var window=(Window)Activator.CreateInstance(typeof(SettingsWindow),Flags,null,new object[]{main},null)!;
         window.GetType().GetField("_loading",Flags)!.SetValue(window,true);
-        var order=new[]{"Position","Appearance","Component","Feature","Notification","Preset","Update"};
-        var nav=((Panel)window.FindName("NavigationItems")).Children.OfType<RadioButton>().Where(x=>x.Name!="MagicNav").Select(x=>x.Name).ToArray();
+        var order=new[]{"Position","Appearance","Component","Feature","Notification","Preset","Update","Plugin"};
+        var nav=((Panel)window.FindName("NavigationItems")).Children.OfType<RadioButton>().Select(x=>x.Name).ToArray();
         Assert(nav.SequenceEqual(order.Select(x=>x+"Nav")),"navigation order");
+        var interfaceCombo = (ComboBox)window.FindName("SettingsInterfaceCombo");
+        Assert(interfaceCombo.Items.OfType<ComboBoxItem>().Select(item => item.Tag?.ToString()).SequenceEqual(new[] { "classic", "native" }), "classic settings expose both interface choices");
+        Assert(interfaceCombo.SelectedIndex == 0, "classic remains the first-upgrade default");
         var cards=(Panel)((FrameworkElement)window.FindName("PositionCard")).Parent;
-        Assert(cards.Children.OfType<Border>().Where(x=>x.Name!="MagicCard").Select(x=>x.Name).SequenceEqual(order.Select(x=>x+"Card")),"content order");
+        Assert(cards.Children.OfType<Border>().Select(x=>x.Name).SequenceEqual(order.Select(x=>x+"Card")),"content order");
         Assert(((FrameworkElement)window.FindName("ReverseHoverCheck")).IsDescendantOf((DependencyObject)window.FindName("FeatureCard")),"reverse hover in behaviour");
         var settings=typeof(MainWindow).GetProperty("CurrentSettings",Flags)!.GetValue(main)!;
         foreach(var name in new[]{"SystemNotificationsCheck","CodexConfirmationNotificationsCheck"})
@@ -31,62 +35,18 @@ class Program
         Assert(ReferenceEquals(((CheckBox)window.FindName("CodexConfirmationNotificationsCheck")).Tag, ((CheckBox)window.FindName("CodexCheck")).Tag), "Codex waiting reuses provider icon");
         Assert(((Button)window.FindName("NotificationBannerSettingsButton")).IsDescendantOf((DependencyObject)window.FindName("NotificationCard")), "system settings entry stays in reminders");
         Assert((string)typeof(SettingsWindow).GetField("NotificationSettingsUri",BindingFlags.NonPublic|BindingFlags.Static)!.GetRawConstantValue()! == "ms-settings:notifications", "entry targets Windows notifications without changing OS configuration");
-        Assert(((FrameworkElement)window.FindName("MagicCard")).Visibility==Visibility.Collapsed,"Magic panel hidden before installation detection");
-        var magicFields=typeof(MainWindow);
-        magicFields.GetField("_magicDetectionDone",Flags)!.SetValue(main,true);
-        magicFields.GetField("_magicInstalled",Flags)!.SetValue(main,false);
-        var enableMagic=settings.GetType().GetProperty("EnableMagicAdaptation")!;
-        enableMagic.SetValue(settings,true);Call(main,"CheckMagicMode");Call(window,"UpdateMagicControls",false);
-        Assert(((FrameworkElement)window.FindName("MagicCard")).Visibility==Visibility.Collapsed&&((FrameworkElement)window.FindName("MagicNav")).Visibility==Visibility.Collapsed&&((FrameworkElement)window.FindName("MagicNormalHint")).Visibility==Visibility.Collapsed,"absent Magic exposes no navigation, settings card or restriction hint");
-        Assert(!AppDomain.CurrentDomain.GetAssemblies().Any(a=>a.GetName().Name=="MagicStatusbarAdapter"),"absent Magic never loads adapter assembly even with enabled setting");
-        settings.GetType().GetProperty("SettingsNavigationCollapsed")!.SetValue(settings,true);Call(window,"ApplyNavigationLayout");
-        Assert(((FrameworkElement)window.FindName("MagicNav")).Visibility==Visibility.Collapsed,"collapsed sidebar cannot expose absent Magic entry");
-        settings.GetType().GetProperty("SettingsNavigationCollapsed")!.SetValue(settings,false);Call(window,"ApplyNavigationLayout");
-        Assert(((FrameworkElement)window.FindName("MagicNav")).Visibility==Visibility.Collapsed,"expanded sidebar cannot expose absent Magic entry");
-        Assert(!System.Diagnostics.Process.GetCurrentProcess().Modules.Cast<System.Diagnostics.ProcessModule>().Any(m=>m.ModuleName=="MagicBarLayout.dll"),"absent Magic never loads native layout DLL");
-        magicFields.GetField("_magicInstalled",Flags)!.SetValue(main,true);enableMagic.SetValue(settings,false);Call(main,"CheckMagicMode");
-        Assert(!AppDomain.CurrentDomain.GetAssemblies().Any(a=>a.GetName().Name=="MagicStatusbarAdapter"),"disabled Magic never loads adapter assembly");
-        Call(window,"UpdateMagicControls",false);
-        Assert(((FrameworkElement)window.FindName("MagicCard")).Visibility==Visibility.Visible,"installed Magic exposes settings section");
-        Assert(((Slider)window.FindName("MagicDurationSlider")).Value==8 && ((Slider)window.FindName("MagicBlinkSlider")).Value==700,"validated experiment defaults retained");
-        var savedWidth=settings.GetType().GetProperty("IslandWidth")!.GetValue(settings);
-        magicFields.GetField("_magicAdapter",Flags)!.SetValue(main,new object());Call(window,"UpdateMagicControls",false);
-        Assert(!((FrameworkElement)window.FindName("PositionCard")).IsEnabled&&!((Slider)window.FindName("TextSizeSlider")).IsEnabled,"Magic disables normal position and typography controls");
-        Assert(((CheckBox)window.FindName("SystemNotificationsCheck")).IsEnabled,"shared notification toggle remains available");
-        var preset=(RadioButton)window.FindName("TopCenterPreset");preset.ApplyTemplate();
-        var presetSurface=(Border)preset.Template.FindName("PresetSurface",preset);
-        Assert(!preset.IsEnabled&&preset.Opacity<.5&&presetSurface.BorderThickness.Left==1,"disabled selected position loses green emphasis and fades");
-        Assert(((FrameworkElement)window.FindName("PositionPreviewViewbox")).Opacity<.5,"Magic position preview visibly dimmed");
-        Assert(((TextBlock)window.FindName("PositionModeText")).Text.Contains("位置由状态栏管理"),"Magic position guidance explains unavailable adjustment");
-        var menu=(ContextMenu)magicFields.GetField("_islandMenu",Flags)!.GetValue(main)!;
-        Call(main,"ConfigureMagicMenuChrome");Call(main,"RebuildMagicMenu");
-        Assert(!menu.HasDropShadow,"Magic disables duplicate rectangular system shadow");
-        menu.ApplyTemplate();var menuSurface=(Border)menu.Template.FindName("MenuSurface",menu);
-        Assert(menuSurface.Margin==new Thickness(14,14,24,24)&&menuSurface.CornerRadius.TopLeft==13,"Magic keeps rounded menu and reserves unclipped shadow space");
-        var observerType=typeof(MainWindow).Assembly.GetType("YoyoClawCompanion.Services.PopupDismissObserver")!;
-        var regionType=observerType.GetNestedType("Region",BindingFlags.NonPublic)!;
-        var region=Activator.CreateInstance(regionType,new object[]{100d,100d,200d,150d,13d})!;
-        var nullableRegion=typeof(Nullable<>).MakeGenericType(regionType);
-        var regionLambda=System.Linq.Expressions.Expression.Lambda(typeof(Func<>).MakeGenericType(nullableRegion),System.Linq.Expressions.Expression.Convert(System.Linq.Expressions.Expression.Constant(region),nullableRegion)).Compile();
-        var pendingCloses=new List<Action>();int closeCalls=0;
-        var observer=Activator.CreateInstance(observerType,Flags,null,new object[]{regionLambda,(Action<Action>)(pendingCloses.Add),(Action)(()=>closeCalls++),false},null)!;
-        Call(observer,"ObserveClick",0x201,150d,150d);Assert(pendingCloses.Count==0,"inside menu click does not request dismissal");
-        Call(observer,"ObserveClick",0x200,50d,50d);Assert(pendingCloses.Count==0,"mouse movement does not dismiss menu");
-        Call(observer,"ObserveClick",0x201,50d,50d);Call(observer,"ObserveClick",0x201,50d,50d);
-        Assert(pendingCloses.Count==1,"outside left click queues one close without polling");pendingCloses[0]();Assert(closeCalls==1,"outside left click closes menu");
-        ((IDisposable)observer).Dispose();
-        var stale=Activator.CreateInstance(observerType,Flags,null,new object[]{regionLambda,(Action<Action>)(pendingCloses.Add),(Action)(()=>closeCalls++),false},null)!;
-        Call(stale,"ObserveClick",0x201,100d,100d);Assert(pendingCloses.Count==2,"blank rounded corner also dismisses menu");
-        ((IDisposable)stale).Dispose();pendingCloses[1]();Assert(closeCalls==1,"disposed observer cannot close a newer menu");
-        Assert(ReferenceEquals(menu.Style,main.FindResource("IslandContextMenuStyle")),"Magic menu reuses main menu style");
-        Assert(menu.Items.OfType<MenuItem>().All(item=>ReferenceEquals(item.Style,main.FindResource("IslandMenuItemStyle"))),"every Magic menu action reuses main menu item style");
-        menu.Placement=System.Windows.Controls.Primitives.PlacementMode.AbsolutePoint;menu.HorizontalOffset=120;menu.VerticalOffset=30;
-        Call(main,"StopMagic");
-        Assert(menu.Placement==System.Windows.Controls.Primitives.PlacementMode.MousePoint&&menu.HorizontalOffset==0&&menu.VerticalOffset==0,"Magic exit resets ordinary menu placement");
-        Assert(menu.ReadLocalValue(ContextMenu.HasDropShadowProperty)==DependencyProperty.UnsetValue&&!menu.Resources.Contains("IslandMenuShadowMargin"),"Magic exit restores ordinary menu shadow policy");
-        Assert(Equals(savedWidth,settings.GetType().GetProperty("IslandWidth")!.GetValue(settings)),"mode changes preserve normal width");
-        magicFields.GetField("_magicAdapter",Flags)!.SetValue(main,null);Call(window,"UpdateMagicControls",false);
-        Assert(((FrameworkElement)window.FindName("PositionCard")).IsEnabled&&((Slider)window.FindName("TextSizeSlider")).IsEnabled,"normal controls restored after Magic exit");
+        Assert(((FrameworkElement)window.FindName("PluginCard")).Visibility==Visibility.Visible,"generic plugin section is available without installed plugins");
+        Assert(((FrameworkElement)window.FindName("PluginNav")).Visibility==Visibility.Visible,"generic plugin navigation is visible");
+        Assert(window.FindName("MagicCard")==null&&window.FindName("MagicNav")==null,"core contains no Magic-specific settings controls");
+        Assert(!AppDomain.CurrentDomain.GetAssemblies().Any(a=>a.GetName().Name=="MagicStatusbarAdapter"),"core does not load an uninstalled adaptation module");
+        Assert(!AppDomain.CurrentDomain.GetAssemblies().Any(a=>a.GetName().Name=="CommunityStatusbarAdapter"),"core does not load the uninstalled community adapter");
+        Assert(!System.Diagnostics.Process.GetCurrentProcess().Modules.Cast<System.Diagnostics.ProcessModule>().Any(m=>m.ModuleName=="MagicBarLayout.dll"),"core does not load uninstalled native plugin code");
+        Assert(((FrameworkElement)window.FindName("PositionCard")).IsEnabled,"ordinary position controls remain enabled without plugins");
+        var plugins=(System.Windows.Controls.Panel)window.FindName("PluginListPanel");
+        Assert(plugins.Children.Count>0,"available plugins appear in the unified list without a refresh click");
+        Assert(window.FindName("PluginEntriesPanel")==null&&window.FindName("PluginCatalogPanel")==null,"duplicate available and installed sections are removed");
+        Assert(window.FindName("SpringAnimationCheck")==null,"spring setting is removed");
+        Assert(Version.Parse(YoyoClawCompanion.Services.GitHubUpdateService.CurrentVersion)>=new Version(0,9,1),"effective host version matches plugin compatibility requirement");
         var reverse=settings.GetType().GetProperty("EnableReverseHover")!;
         var hover=settings.GetType().GetProperty("EnableHoverExpansion")!;
         reverse.SetValue(settings,true); hover.SetValue(settings,true); Call(settings,"NormalizeInteraction");
@@ -189,25 +149,6 @@ class Program
             System.IO.Directory.CreateDirectory(evidence);
             using var file=System.IO.File.Create(System.IO.Path.Combine(evidence,"notification-settings.png"));encoder.Save(file);
             evidenceWindow.Close();
-        }
-        // Read-only live toolbar acceptance probe; never changes vendor configuration.
-        if (Environment.GetCommandLineArgs().Contains("--live-magic") && System.Diagnostics.Process.GetProcessesByName("magictaskbar-ui").Length > 0)
-        {
-            enableMagic.SetValue(settings,true);Call(main,"CheckMagicMode");
-            Assert((bool)typeof(MainWindow).GetProperty("MagicActive",Flags)!.GetValue(main)!,"live Magic module starts inside main process");
-            var adapter=magicFields.GetField("_magicAdapter",Flags)!.GetValue(main)!;
-            var form=adapter.GetType().GetField("form",Flags)!.GetValue(adapter)!;
-            var liveFrame=new System.Windows.Threading.DispatcherFrame();
-            var liveTimer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(1600)};
-            liveTimer.Tick+=(_,_)=>{liveTimer.Stop();liveFrame.Continue=false;};liveTimer.Start();System.Windows.Threading.Dispatcher.PushFrame(liveFrame);
-            Assert(form.GetType().GetField("layoutWatch",Flags)!.GetValue(form) is IntPtr watch && watch!=IntPtr.Zero,"live native layout worker attached");
-            enableMagic.SetValue(settings,false);Call(main,"CheckMagicMode");
-            var stopFrame=new System.Windows.Threading.DispatcherFrame();
-            var stopTimer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(500)};
-            stopTimer.Tick+=(_,_)=>{stopTimer.Stop();stopFrame.Continue=false;};stopTimer.Start();System.Windows.Threading.Dispatcher.PushFrame(stopFrame);
-            Assert(!(bool)typeof(MainWindow).GetProperty("MagicActive",Flags)!.GetValue(main)!,"disabling returns host to ordinary mode");
-            Assert(form.GetType().GetField("layoutWatch",Flags)!.GetValue(form) is IntPtr disposed && disposed==IntPtr.Zero,"disabling releases UIA worker");
-            Assert((bool)form.GetType().GetProperty("IsDisposed")!.GetValue(form)!,"disabling disposes overlay and render timers");
         }
         window.Close(); main.Close(); app.Shutdown();
     }

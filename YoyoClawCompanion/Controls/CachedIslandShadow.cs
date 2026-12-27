@@ -14,18 +14,29 @@ public sealed class CachedIslandShadow : Grid
 {
     private readonly Border _source = new() { IsHitTestVisible = false };
     private Border? _target;
+    private Window? _ownerWindow;
     private Effect? _effect;
     private (Rect Host, Rect Island, double RadiusX, double RadiusY)? _clipKey;
-    private bool _initialized, _enabled;
+    private bool _initialized, _enabled, _fadingOut;
     private int _animationVersion;
 
     public CachedIslandShadow()
     {
         IsHitTestVisible = false;
-        CacheMode = new BitmapCache();
         Children.Add(_source);
-        Loaded += (_, _) => { if (_target is not null) _target.LayoutUpdated += UpdateClip; UpdateClip(this, EventArgs.Empty); };
-        Unloaded += (_, _) => { if (_target is not null) _target.LayoutUpdated -= UpdateClip; };
+        Loaded += (_, _) =>
+        {
+            _ownerWindow = Window.GetWindow(this);
+            if (_ownerWindow is not null) _ownerWindow.StateChanged += OwnerStateChanged;
+            UpdateResources();
+        };
+        Unloaded += (_, _) =>
+        {
+            if (_ownerWindow is not null) _ownerWindow.StateChanged -= OwnerStateChanged;
+            _ownerWindow = null;
+            SettleHidden();
+        };
+        IsVisibleChanged += (_, _) => { if (!IsVisible) SettleHidden(); else { UpdateResources(); UpdateClip(this, EventArgs.Empty); } };
         SizeChanged += (_, _) => UpdateClip(this, EventArgs.Empty);
     }
 
@@ -50,13 +61,15 @@ public sealed class CachedIslandShadow : Grid
         if (_initialized && _enabled == enabled) return;
         _enabled = enabled;
         var version = ++_animationVersion;
-        if (enabled) _source.Effect = _effect;
         var targetOpacity = enabled ? 1d : 0d;
-        if (!animate || !_initialized)
+        _fadingOut = !enabled && animate && _initialized && IsVisible;
+        UpdateResources();
+        if (!animate || !_initialized || !IsVisible)
         {
             BeginAnimation(OpacityProperty, null);
             Opacity = targetOpacity;
-            if (!enabled) _source.Effect = null;
+            _fadingOut = false;
+            UpdateResources();
         }
         else
         {
@@ -67,16 +80,51 @@ public sealed class CachedIslandShadow : Grid
                 if (version != _animationVersion) return;
                 BeginAnimation(OpacityProperty, null);
                 Opacity = targetOpacity;
-                if (!_enabled) _source.Effect = null;
+                _fadingOut = false;
+                UpdateResources();
             };
             BeginAnimation(OpacityProperty, animation, HandoffBehavior.SnapshotAndReplace);
         }
         _initialized = true;
     }
 
+    private void SettleHidden()
+    {
+        ++_animationVersion;
+        _fadingOut = false;
+        BeginAnimation(OpacityProperty, null);
+        Opacity = _enabled ? 1 : 0;
+        UpdateResources();
+    }
+
+    private void OwnerStateChanged(object? sender, EventArgs e)
+    {
+        if (_ownerWindow?.WindowState == WindowState.Minimized) SettleHidden();
+        else UpdateResources();
+    }
+
+    private void UpdateResources()
+    {
+        if (IsLoaded && IsVisible && _ownerWindow?.WindowState != WindowState.Minimized && (_enabled || _fadingOut))
+        {
+            if (CacheMode == null && _target != null) _target.LayoutUpdated += UpdateClip;
+            CacheMode ??= new BitmapCache();
+            _source.Effect = _effect;
+            UpdateClip(this, EventArgs.Empty);
+        }
+        else
+        {
+            if (CacheMode != null && _target != null) _target.LayoutUpdated -= UpdateClip;
+            CacheMode = null;
+            _source.Effect = null;
+            Clip = null;
+            _clipKey = null;
+        }
+    }
+
     private void UpdateClip(object? sender, EventArgs e)
     {
-        if (_target is null || ActualWidth <= 0 || ActualHeight <= 0 || _target.ActualWidth <= 0 || _target.ActualHeight <= 0) return;
+        if (CacheMode is null || _target is null || ActualWidth <= 0 || ActualHeight <= 0 || _target.ActualWidth <= 0 || _target.ActualHeight <= 0) return;
         try
         {
             var bounds = _target.TransformToVisual(this).TransformBounds(new Rect(_target.RenderSize));

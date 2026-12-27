@@ -3,7 +3,7 @@ namespace YoyoClawCompanion.Services;
 internal static class ProviderCatalog
 {
     internal const int MaximumOrderItems = 8;
-    internal static readonly string[] KnownKeys = ["yoyo", "codex", "workbuddy", "deepseek"];
+    internal static readonly string[] KnownKeys = ["yoyo", "codex", "workbuddy", "deepseek", "doubao", "qwen"];
 
     internal static string NormalizeOrder(string? value)
     {
@@ -44,6 +44,8 @@ internal static class ProviderCatalog
         "codex" => "Codex",
         "workbuddy" => "WorkBuddy",
         "deepseek" => "DeepSeek Harness",
+        "doubao" => "豆包工作",
+        "qwen" => "千问办公",
         _ => key
     };
 

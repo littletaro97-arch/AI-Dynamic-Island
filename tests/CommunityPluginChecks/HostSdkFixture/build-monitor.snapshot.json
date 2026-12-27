@@ -1,0 +1,44 @@
+{
+  "revision": 1,
+  "content": {
+    "segments": [
+      {
+        "id": "build",
+        "runs": [
+          {
+            "text": "Build "
+          },
+          {
+            "text": "27",
+            "bold": true
+          }
+        ],
+        "indicator": {
+          "semantic": "positive",
+          "size": 6
+        },
+        "clickAction": "open-build",
+        "contextAction": "open-menu"
+      },
+      {
+        "id": "queue",
+        "runs": [
+          {
+            "text": "Queue "
+          },
+          {
+            "text": "2",
+            "bold": true
+          }
+        ],
+        "indicator": {
+          "semantic": "busy"
+        },
+        "clickAction": "open-queue"
+      }
+    ],
+    "gap": 6.4,
+    "maxWidth": 680,
+    "blinkPeriodMs": 700
+  }
+}

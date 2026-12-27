@@ -1,0 +1,38 @@
+{
+  "revision": 2,
+  "content": {
+    "segments": [
+      {
+        "id": "meeting",
+        "runs": [
+          {
+            "text": "Meeting "
+          },
+          {
+            "text": "10:00",
+            "bold": true
+          }
+        ],
+        "indicator": {
+          "semantic": "busy"
+        },
+        "clickAction": "open-meeting",
+        "contextAction": "open-menu"
+      }
+    ],
+    "overlay": {
+      "source": "Meeting status",
+      "text": "The meeting starts in 5 minutes",
+      "count": 2,
+      "attention": true,
+      "clickAction": "open-meeting",
+      "trailingAction": {
+        "id": "dismiss",
+        "label": "Dismiss"
+      }
+    },
+    "gap": 6.4,
+    "maxWidth": 680,
+    "blinkPeriodMs": 700
+  }
+}

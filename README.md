@@ -1,12 +1,25 @@
 # AI Dynamic Island
 
-Windows AI 状态灵动岛：集中查看 **Codex、WorkBuddy、YOYO Claw、DeepSeek Harness 的任务状态**，并为部分应用显示额度、积分与提醒。
+Windows AI 状态灵动岛：集中查看 **Codex、WorkBuddy、YOYO Claw、DeepSeek Harness、豆包工作、千问办公的状态**，并为部分应用显示额度、积分与提醒。
 
 A Windows desktop widget and AI agent status monitor for Codex, WorkBuddy, YOYO Claw and DeepSeek Harness, with usage quota monitoring for supported agents. Use it as a Codex usage widget alongside multi-agent task tracking and notifications.
 
 **[下载最新正式版 → Releases/latest](https://github.com/littletaro97-arch/AI-Dynamic-Island/releases/latest)** · Windows 10/11 x64 · 安装版 / 便携版 · 内含 .NET 8 Desktop Runtime
 
 它将额度查看、多应用任务状态、最近回复与提醒放在常驻桌面的紧凑界面中，适合不想反复切换 Agent 窗口的用户。额度并非覆盖所有 Agent，具体见下表。对应 Agent 需已安装并登录；YOYO 任务桥接还需要 Node.js，DeepSeek Harness 使用其自带运行时。
+
+## v0.9.2 · 六款助手，按需接入顶部栏
+
+| 场景 | 使用方式 |
+| --- | --- |
+| 普通桌面 | 设置页选择已安装的助手，拖动排列顺序。悬停展开，点击返回应用 |
+| Magic 视界官方版 | 在设置底部安装「Magic 视界适配」0.1.2，进入后自动切换 |
+| Magic 视界社区版 | 安装「Magic 视界社区版适配」0.3.8，在顶部栏右键「模块」启用 AI Dynamic Island |
+| 设置与内存 | 经典设置保持实时预览，关闭时退出独立设置进程。「外观」中还可选择 Windows 原生设置 |
+
+**从 0.8.0 升级**　Magic 适配已拆为可选插件。需要顶部栏的用户请在「设置 → 插件」中安装。社区版接管后会释放普通岛的渲染进程，退出时自动恢复。首次授权或连接延迟时可能先显示普通岛。
+
+[更新日志与下载说明](docs/RELEASE-v0.9.2.md) · [切换设置界面](docs/NATIVE-SETTINGS-SWITCHING.md) · [软件渲染](docs/software-rendering.md)
 
 ## 界面展示
 
@@ -30,6 +43,8 @@ A Windows desktop widget and AI agent status monitor for Codex, WorkBuddy, YOYO 
 | WorkBuddy | 执行、完成、待确认 | 已实现：积分 | 未实现 | 已实现：完成、待确认 | 本机会话；积分需宿主 IPC 可连接且权限匹配 |
 | YOYO Claw | Magicore 任务状态、完成 | 已实现：积分批次与账单余额 | 未实现 | 已实现：完成；可选签到结果 | 本机 YOYO / Magicore 可用；任务桥接需 Node.js 与 vendor SDK |
 | DeepSeek Harness | 执行、完成、异常、待决策 | 未实现 | 未实现 | 已实现：完成、待决策 | 本机 Harness 会话及其自带运行时 |
+| 豆包工作 | 进程、前台状态 | 未实现 | 未实现 | 未实现 | 本机安装豆包工作 |
+| 千问办公 | 进程、前台状态、根据近期流式活动推断生成中 | 未实现 | 未实现 | 未实现 | 本机安装千问办公 |
 
 任务通知在灵动岛内呈现，不代表各 Agent 都向 Windows 通知中心发送通知。另一个可选功能是展示 Windows 已有 Toast；需要通知访问权限，无法捕获未提交到通知中心的普通弹窗。
 
@@ -67,6 +82,7 @@ A Windows desktop widget and AI agent status monitor for Codex, WorkBuddy, YOYO 
 | YOYO 状态 / 积分 | 桥接读取 `.magicore/data/control-grpc/bearer_token` 连接本机服务；积分读取 `%APPDATA%/hclaw/billing/quota.json` 与本机 YOYO 账单日志。 |
 | YOYO 可选自动签到 | 开启后读取 YOYO 的 `Local State` 与 `billing/session.bin`，使用当前用户的 Windows 解密能力恢复会话，携带 access token 与设备指纹请求荣耀签到服务。 |
 | DeepSeek Harness | 读取 `.dsh/sessions`，通过 Harness 自带运行时解析任务事件与回复；没有额度接口。 |
+| 豆包工作 / 千问办公 | 读取本机进程、前台窗口及支持的活动信号，不提供会话正文与额度。 |
 | Windows 通知 / 更新 | 通知需 Windows 通知访问权限，可能含私人消息；更新连接 GitHub，不上传用户会话用于更新检查。 |
 
 回复会在桌面呈现，共享屏幕或截图前请关闭敏感展示。诊断日志与截图分享前检查用户名、路径、会话内容、账户标识及凭据。可选签到向服务端发送认证信息，WorkBuddy 宿主积分请求也可能联网；读取本地数据不等于所有功能完全离线。
@@ -79,11 +95,11 @@ YOYO 自动签到移植自 `YOYOClawCheckin v1.3`，仅限本人账号与有合�
 - 独立 ChatGPT 网页没有连接到本应用的 Codex 状态来源；DeepSeek Harness 没有额度及重置提醒实现。
 - 缺少 SDK、运行时、有效登录或文件 / IPC 权限时，相应能力可能不可用。
 - 全屏检测按窗口覆盖显示器判断，全屏视频与演示也可能触发隐藏。混合 DPI、多屏及不同 Magic 视界版本需实机核验。
-- 缺少顶层 LICENSE；第一方许可选择与 Magicore vendor 再分发授权待确认。**不能将本仓库视为已获 MIT、Apache-2.0 或 GPL 授权。** 见 [许可证与结构审查](docs/LICENSING-AND-STRUCTURE-REVIEW.md)。
+- 缺少顶层 LICENSE；第一方许可选择待确认，第三方 SDK 的使用与再分发需单独授权。**不能将本仓库视为已获 MIT、Apache-2.0 或 GPL 授权。** 见 [许可证与结构审查](docs/LICENSING-AND-STRUCTURE-REVIEW.md)。
 
 ## 开发、构建与贡献
 
-开发需要 .NET 8 SDK；适配器原生 DLL 需要 MSVC x64 工具。安装 EXE 打包另需 Inno Setup 6。干净克隆建议直接构建项目，确保适配器采用同一配置：
+开发需要 .NET 8 SDK；单独构建官方版适配器原生 DLL 需要 MSVC x64 工具。安装 EXE 打包另需 Inno Setup 6。干净克隆建议直接构建项目，确保适配器采用同一配置：
 
 ```powershell
 dotnet build .\MagicStatusbarAdapter\MagicStatusbarAdapter.csproj -c Release
@@ -99,7 +115,8 @@ dotnet build .\YoyoClawCompanion\YoyoClawCompanion.csproj -c Release
 | 路径 / 文档 | 用途 |
 | --- | --- |
 | `YoyoClawCompanion/` | WPF 主程序、状态来源、配置、提醒与更新 |
-| `MagicStatusbarAdapter/` | Magic 视界显示适配器与原生布局探测 |
+| `MagicStatusbarAdapter/` / `CommunityStatusbarAdapter/` | 官方版与社区版适配插件 |
+| `Island.PluginContracts/` / `Island.NativeSettings/` | 插件协议及 Windows 原生设置 |
 | `magicore-bridge/` / `harness-bridge/` | YOYO 与 DeepSeek 状态桥接 |
 | `integrations/workbuddy/` | WorkBuddy 完成信号辅助脚本 |
 | `installer/` / `Build-Release.ps1` | 安装源文件与既有打包流程 |

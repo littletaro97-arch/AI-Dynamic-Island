@@ -22,7 +22,7 @@ internal sealed class DeepSeekStatusService : IDisposable
 
     internal async Task<DeepSeekStatus> ReadAsync(string? executable, bool? isRunning = null)
     {
-        if (!(isRunning ?? ApplicationLocator.IsProcessRunning("DeepSeek Harness"))) return _cached with { IsRunning = false };
+        if (!(isRunning ?? ApplicationLocator.IsProcessRunning("DeepSeek Harness"))) { _fingerprint = null; return _cached with { IsRunning = false }; }
         try
         {
             var files = _sessionIndex.Find(24);

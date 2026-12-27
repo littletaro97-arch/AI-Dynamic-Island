@@ -55,7 +55,7 @@ internal sealed partial class WorkBuddyStatusService : IDisposable
 
     private WorkBuddyStatus Read(bool? isRunning)
     {
-        var running = isRunning ?? ApplicationLocator.IsProcessRunning("WorkBuddy");
+        var running = isRunning ?? (ApplicationLocator.IsProcessRunning("WorkBuddy") || ApplicationLocator.IsProcessRunning("WorkBuddy-app"));
         if (!running) return new(false, false, false, "未运行");
         try
         {
@@ -85,7 +85,6 @@ internal sealed partial class WorkBuddyStatusService : IDisposable
     {
         try
         {
-            session.Refresh();
             if (_cachedStatus is not null
                 && string.Equals(_cachedSessionPath, session.FullName, StringComparison.OrdinalIgnoreCase)
                 && _cachedStatusLength == session.Length
@@ -97,7 +96,7 @@ internal sealed partial class WorkBuddyStatusService : IDisposable
             }
 
             var cursor = _sessionCursor ??= new JsonLineCursor();
-            var lines = cursor.Read(session.FullName, 1024 * 1024);
+            var lines = JsonLineTailReader.Read(session.FullName, 1024 * 1024, cursor: cursor, compactTools: true).ToArray();
             var previous = cursor.Rebuild ? null : _parseState;
             if (cursor.NewGeneration) { _cachedTask = null; _cachedSessionPath = null; }
             string? latestTask = previous?.Task;
@@ -215,17 +214,30 @@ internal sealed partial class WorkBuddyStatusService : IDisposable
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream, Encoding.UTF8, true);
-            for (var index = 0; index < 12 && reader.ReadLine() is { } line; index++)
+            const int maximum = 64 * 1024;
+            var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(maximum);
+            try
             {
-                using var document = JsonDocument.Parse(line);
-                var root = document.RootElement;
-                if (Text(root, "type") == "message" && Text(root, "role") == "user")
+                var count = stream.ReadAtLeast(bytes.AsSpan(0, maximum), maximum, throwOnEndOfStream: false);
+                var offset = 0;
+                for (var index = 0; index < 12 && offset < count; index++)
                 {
-                    var task = ExtractUserQuery(root);
-                    if (!string.IsNullOrWhiteSpace(task)) return task;
+                    var length = bytes.AsSpan(offset, count - offset).IndexOf((byte)'\n');
+                    if (length < 0) length = count - offset;
+                    var line = bytes.AsMemory(offset, length);
+                    offset += length + 1;
+                    if (line.Span.StartsWith(Encoding.UTF8.Preamble)) line = line[Encoding.UTF8.Preamble.Length..];
+                    if (line.Span.IndexOf("user"u8) < 0) continue;
+                    using var document = JsonDocument.Parse(line);
+                    var root = document.RootElement;
+                    if (Text(root, "type") == "message" && Text(root, "role") == "user")
+                    {
+                        var task = ExtractUserQuery(root);
+                        if (!string.IsNullOrWhiteSpace(task)) return task;
+                    }
                 }
             }
+            finally { System.Buffers.ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
         }
         catch { }
         return null;

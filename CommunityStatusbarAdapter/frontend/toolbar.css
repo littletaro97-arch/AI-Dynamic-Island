@@ -1,0 +1,28 @@
+/* Only our resource. Native toolbar fonts/colors and hide behavior stay native. */
+@keyframes adi-community-attention { 0%, 100% { opacity: 1; } 50% { opacity: .12; } }
+[data-plugin-id="@ai-dynamic-island/community-status"] {
+  min-width: 0;
+  overflow: hidden;
+  /* Same radius expression as native clickable toolbar items. */
+  border-radius: calc(var(--config-item-size) * 0.3);
+  padding-inline: calc(var(--item-padding, 4px) * 0.8);
+}
+[data-plugin-id="@ai-dynamic-island/community-status"],
+[data-plugin-id="@ai-dynamic-island/community-status"] * { user-select: none; }
+[data-plugin-id="@ai-dynamic-island/community-status"] .ft-bar-item-content { min-width: 0; max-width: 100%; overflow: hidden; }
+[data-plugin-id="@ai-dynamic-island/community-status"] button {
+  color: inherit; font: inherit; min-width: 0; padding: 0;
+  border-radius: calc(var(--config-item-size) * 0.3);
+  overflow: hidden;
+}
+
+/* A stopped worker must not leave a live-looking cached quota in the native bar.
+   The shared monotonic clock selects one of four phases. Request counts must
+   not drive this phase: even monitor counts would leave each bar on one name. */
+@keyframes adi-community-live-a { from { opacity: 1; visibility: visible; } to { opacity: 0; visibility: hidden; } }
+@keyframes adi-community-live-b { from { opacity: 1; visibility: visible; } to { opacity: 0; visibility: hidden; } }
+
+@keyframes adi-community-live-c { from { opacity: 1; visibility: visible; } to { opacity: 0; visibility: hidden; } }
+@keyframes adi-community-live-d { from { opacity: 1; visibility: visible; } to { opacity: 0; visibility: hidden; } }
+
+@keyframes adi-community-content-in { from { opacity: 0; } to { opacity: 1; } }

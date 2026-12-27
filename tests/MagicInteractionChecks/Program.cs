@@ -27,16 +27,17 @@ class Program
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr handle,System.Text.StringBuilder text,int length);
     [StructLayout(LayoutKind.Sequential)] struct MouseData{internal int X,Y;internal uint Mouse,Flags,Time;internal nuint Extra;}
     [STAThread] static void Main(){
+        if(!Environment.GetCommandLineArgs().Contains("--live-magic")){Console.WriteLine("Live desktop test skipped; requires explicit --live-magic and user permission.");return;}
         using var trap=new CaptionTrap();
-        var host=typeof(MainWindow);host.GetField("_magicKnownBar",BindingFlags.Static|BindingFlags.NonPublic)!.SetValue(null,IntPtr.Zero);
-        var bar=(IntPtr)host.GetMethod("MagicBarHandle",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,null)!;
+        var host=typeof(MagicAdapter).Assembly.GetType("MagicStatusbarAdapter.MagicEnvironment")!;host.GetField("cachedBar",BindingFlags.Static|BindingFlags.NonPublic)!.SetValue(null,IntPtr.Zero);
+        var bar=(IntPtr)host.GetMethod("FindBar",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,null)!;
         Check(trap.Reads==0,"host discovery never synchronously queries own window captions");
         if(bar==IntPtr.Zero){Console.WriteLine("No live Magic toolbar: remaining desktop checks skipped.");return;}
-        var primaryMethod=host.GetMethod("IsPrimaryMagicBar",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var primaryMethod=host.GetMethod("Primary",BindingFlags.Static|BindingFlags.NonPublic)!;
         Check((bool)primaryMethod.Invoke(null,new object[]{bar})!,"live toolbar selection prefers primary monitor");
         IntPtr secondary=IntPtr.Zero;
         EnumWindows((h,_)=>{GetWindowThreadProcessId(h,out var pid);if(pid==(uint)Environment.ProcessId)return true;var caption=new System.Text.StringBuilder(64);GetWindowText(h,caption,64);if(caption.ToString()=="Magictopbar"&&!(bool)primaryMethod.Invoke(null,new object[]{h})!)secondary=h;return true;},IntPtr.Zero);
-        if(secondary!=IntPtr.Zero){host.GetField("_magicKnownBar",BindingFlags.Static|BindingFlags.NonPublic)!.SetValue(null,secondary);var selected=(IntPtr)host.GetMethod("MagicBarHandle",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,null)!;Check(selected==bar,"cached secondary toolbar cannot displace existing primary toolbar");}
+        if(secondary!=IntPtr.Zero){host.GetField("cachedBar",BindingFlags.Static|BindingFlags.NonPublic)!.SetValue(null,secondary);var selected=(IntPtr)host.GetMethod("FindBar",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,null)!;Check(selected==bar,"cached secondary toolbar cannot displace existing primary toolbar");}
         int notificationCalls=0,menuCalls=0;string? target=null;Action<string,int,int> openMenu=(selected,x,y)=>menuCalls++;Func<string,string,string,Task> mute=(_,_,_)=>Task.CompletedTask;
         var adapter=new MagicAdapter(_=>{},()=>{},()=>{},id=>{notificationCalls++;target=id;return Task.Run(async()=>{await Task.Delay(40);return (string?)"无法打开来源应用，请使用原系统通知或手动打开应用。";});},bar.ToInt64(),openMenu,mute);
         var form=(Forms.Form)typeof(MagicAdapter).GetField("form",Flags)!.GetValue(adapter)!;
@@ -55,7 +56,7 @@ class Program
         adapter.Stop();Pump(300);Check(form.IsDisposed,"overlay render timers are disposed on exit");
         for(int i=0;i<3;i++){var next=new MagicAdapter(_=>{},()=>{},()=>{},_=>Task.FromResult<string?>(null),bar.ToInt64(),openMenu,mute);Pump(80);next.Stop();Pump(200);}
         Check(trap.Reads==0,"repeated mode transitions never query owned caption trap");
-        var iconType=typeof(App).Assembly.GetType("YoyoClawCompanion.Services.MagicIconService")!;var icon=iconType.GetMethod("Load",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,null);
+        var iconType=typeof(MagicAdapter).Assembly.GetType("MagicStatusbarAdapter.MagicIconService")!;var icon=iconType.GetMethod("Load",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,null);
         Check(icon is System.Windows.Media.ImageSource,"official icon extracted from installed Magic executable");
         Console.WriteLine($"{checks} Magic interaction checks passed; menu appearance and dismissal still require manual desktop acceptance.");
     }

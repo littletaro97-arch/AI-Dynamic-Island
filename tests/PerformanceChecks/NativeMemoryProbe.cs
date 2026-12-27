@@ -7,8 +7,7 @@ internal static class NativeMemoryProbe
     internal static object Capture(Process process)
     {
         var groups = new Dictionary<string, (long Commit, long Resident, int Regions)>();
-        var pages = new List<PageInfo>();
-        var kinds = new List<string>();
+        var pages = new PageInfo[8192];
         ulong address = 0;
         while (VirtualQueryEx(process.Handle, (IntPtr)(long)address, out var region,
             (UIntPtr)Marshal.SizeOf<RegionInfo>()) != UIntPtr.Zero)
@@ -19,20 +18,17 @@ internal static class NativeMemoryProbe
             if (region.State != 0x1000) continue; // MEM_COMMIT
             var kind = region.Type switch { 0x20000 => "private", 0x1000000 => "image", 0x40000 => "mapped", _ => "other" };
             var existing = groups.GetValueOrDefault(kind);
-            groups[kind] = (existing.Commit + (long)size, existing.Resident, existing.Regions + 1);
-            for (ulong offset = 0; offset < size; offset += (ulong)Environment.SystemPageSize)
+            long resident = 0;
+            for (ulong offset = 0; offset < size;)
             {
-                pages.Add(new PageInfo { Address = new IntPtr(region.Base.ToInt64() + (long)offset) }); kinds.Add(kind);
+                var count = (int)Math.Min((ulong)pages.Length, (size - offset + (ulong)Environment.SystemPageSize - 1) / (ulong)Environment.SystemPageSize);
+                for (var i = 0; i < count; i++) pages[i] = new PageInfo { Address = new IntPtr(region.Base.ToInt64() + (long)offset + (long)i * Environment.SystemPageSize) };
+                if (!QueryWorkingSetEx(process.Handle, pages, checked((uint)(count * Marshal.SizeOf<PageInfo>()))))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                for (var i = 0; i < count; i++) if ((pages[i].Attributes.ToUInt64() & 1) != 0) resident += Environment.SystemPageSize;
+                offset += (ulong)count * (ulong)Environment.SystemPageSize;
             }
-        }
-        var entries = pages.ToArray();
-        if (!QueryWorkingSetEx(process.Handle, entries, checked((uint)(entries.Length * Marshal.SizeOf<PageInfo>()))))
-            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-        for (var i = 0; i < entries.Length; i++)
-        {
-            if ((entries[i].Attributes.ToUInt64() & 1) == 0) continue; // Valid/resident bit
-            var existing = groups[kinds[i]];
-            groups[kinds[i]] = (existing.Commit, existing.Resident + Environment.SystemPageSize, existing.Regions);
+            groups[kind] = (existing.Commit + (long)size, existing.Resident + resident, existing.Regions + 1);
         }
         return groups.ToDictionary(item => item.Key, item => new
         { virtualCommittedMiB = item.Value.Commit / 1048576d, residentMiB = item.Value.Resident / 1048576d, regions = item.Value.Regions });

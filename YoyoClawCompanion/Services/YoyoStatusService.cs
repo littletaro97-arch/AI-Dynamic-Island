@@ -24,6 +24,7 @@ internal sealed class YoyoStatusService
 
     internal void ResetCache()
     {
+        _quota.Invalidate();
         _cachedSnapshot = null;
         _cachedAt = DateTimeOffset.MinValue;
     }

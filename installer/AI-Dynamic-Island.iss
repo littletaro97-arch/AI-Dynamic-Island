@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.8.0"
+  #define AppVersion "0.9.2"
 #endif
 [Setup]
 AppId={{907C6427-5D86-489B-B8F9-C65351AE2611}
@@ -71,6 +71,9 @@ UninstallStatusLabel=正在卸载 %1，请稍候。
 UninstalledAll=%1 已卸载完成。用户设置和日志已保留。
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
+[InstallDelete]
+Type: files; Name: "{app}\MagicStatusbarAdapter.dll"
+Type: files; Name: "{app}\MagicBarLayout.dll"
 [Files]
 Source: "..\publish-v{#AppVersion}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]

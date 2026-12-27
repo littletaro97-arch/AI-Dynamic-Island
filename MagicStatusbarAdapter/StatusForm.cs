@@ -90,10 +90,12 @@ internal sealed class StatusForm : Form
         noticeTimer.Tick+=(_,_)=>{noticeTimer.Stop();model.Expire(DateTimeOffset.Now);Render();FastGeometry();ScheduleNotice();};
     }
     internal void Configure(string json){var previous=options;options=JsonSerializer.Deserialize<AdapterOptions>(json)??new();options.LastChangeAt=previous.LastChangeAt;options.Fingerprint=previous.Fingerprint;model.RoundSeconds=options.MagicNotificationSeconds;painter.CornerRadius=options.CornerRadius;if(!options.ShowCodex||!options.EnableCodexConfirmationNotifications)model.SetCodexQuestion(null,null,DateTimeOffset.Now);if(latest!=null)ApplyLatest();stamp.Reset();Render();FastGeometry();}
-    internal void Update(string json)=>Dispatch(()=>{latest=StatusModel.Parse(json,DateTimeOffset.Now);ApplyLatest();});
+    private bool custom;
+    internal void UpdateCustom(ProviderItem item)=>Dispatch(()=>{custom=true;latest=new([item],null);ApplyLatest();});
+    internal void Update(string json)=>Dispatch(()=>{custom=false;latest=StatusModel.Parse(json,DateTimeOffset.Now);ApplyLatest();});
     private void ApplyLatest(){
         if(latest==null)return;
-        var items=latest.Items.Where(i=>options.Visible(i.Name)).Select(i=>options.Credits(i.Name)?i:i with{Value="",ShortValue=""}).OrderBy(i=>options.Order(i.Name)).ToList();
+        var items=custom?latest.Items:latest.Items.Where(i=>options.Visible(i.Name)).Select(i=>options.Credits(i.Name)?i:i with{Value="",ShortValue=""}).OrderBy(i=>options.Order(i.Name)).ToList();
         if(lastObservedItems==null||!items.SequenceEqual(lastObservedItems)){lastObservedItems=items;options.LastChangeAt=DateTimeOffset.Now;}
         items=items.Select(i=>i.Status=="attention"&&!options.EnableConfirmationNotifications?i with{Status="idle",Value="",ShortValue=""}:i).ToList();
         model.Apply(new(items,latest.Warning),DateTimeOffset.Now);Render();FastGeometry();ScheduleNotice();

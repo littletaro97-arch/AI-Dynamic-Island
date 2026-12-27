@@ -39,7 +39,19 @@ public partial class MainWindow
     private void ReceiveSystemToast(SystemToast toast)
     {
         if (!_settings.EnableSystemNotifications || IsIgnoredNotification(toast)) return;
-        if (MagicActive) { _magicSystemNotice?.Invoke(toast.Source,toast.Title,toast.Body,toast.Id,toast.AppUserModelId); return; }
+        if (_plugins?.Notice(new(toast.Source,toast.Title,toast.Body,toast.Id,toast.AppUserModelId))==true) return;
+        if (IsRenderHost)
+        {
+            _pendingSystemToasts.Enqueue(toast);
+            if (_notificationFlushPending) return;
+            _notificationFlushPending = true;
+            Dispatcher.BeginInvoke(() =>
+            {
+                _notificationFlushPending = false;
+                FlushRendererToasts();
+            }, DispatcherPriority.Background);
+            return;
+        }
         var index = _activeSystemToastBatch.FindIndex(item => item.Id == toast.Id);
         if (index >= 0)
         {
@@ -90,7 +102,7 @@ public partial class MainWindow
 
     private bool TryShowNextSystemToast()
     {
-        if (!_settings.EnableSystemNotifications || _pendingSystemToasts.Count == 0 || _activeWindowsToast is not null
+        if (!ViewCreated || ExternalPresentationActive || !_settings.EnableSystemNotifications || _pendingSystemToasts.Count == 0 || _activeWindowsToast is not null
             || _activeConfirmationNotice is not null || _activeCompletionNotice is not null || _activeSystemNotice is not null) return false;
         FillSystemToastBatch();
         if (_activeWindowsToast is null) return false;
@@ -148,6 +160,7 @@ public partial class MainWindow
 
     private void UpdateRecentNotice()
     {
+        if (!ViewCreated || ExternalPresentationActive) return;
         var text = ActiveNoticeText;
         if (RecentResultText.Text != text) RecentResultText.Text = text;
         var canOpen = _activeWindowsToast is not null && _activeConfirmationNotice is null;
@@ -242,8 +255,10 @@ public partial class MainWindow
         _pendingSystemToasts.Remove(IsIgnoredNotification);
         _activeSystemToastBatch.RemoveAll(IsIgnoredNotification);
         NotificationFiltersChanged?.Invoke(this, EventArgs.Empty);
-        if(!MagicActive){if (_activeSystemToastBatch.Count == 0) EndCompletionNotice();
+        if(ViewCreated && !ExternalPresentationActive){if (_activeSystemToastBatch.Count == 0) EndCompletionNotice();
         else { FillSystemToastBatch(); UpdateRecentNotice(); SetSystemToastHeader(); }}
+        if (_renderOutput != null) { _renderOutput.Send(new RenderReply("mute", Rule: rule)); return; }
+        SendRenderSettings();
         await AppSettings.SaveAsync(_settings);
     }
 
@@ -251,6 +266,7 @@ public partial class MainWindow
     {
         _settings.IgnoredNotificationTitles = (_settings.IgnoredNotificationTitles ?? []).Where(item => item != rule).ToArray();
         NotificationFiltersChanged?.Invoke(this, EventArgs.Empty);
+        SendRenderSettings();
         await AppSettings.SaveAsync(_settings);
     }
 

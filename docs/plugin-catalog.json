@@ -1,0 +1,22 @@
+[
+  {
+    "Id": "magic-view",
+    "Name": "Magic 视界适配",
+    "Description": "进入 Magic 视界后使用顶部原生样式状态栏，退出后恢复普通灵动岛。",
+    "Version": "0.1.2",
+    "MinimumHostVersion": "0.9.0",
+    "Repository": "littletaro97-arch/AI-Dynamic-Island",
+    "DownloadUrl": "https://github.com/littletaro97-arch/AI-Dynamic-Island/releases/download/v0.9.2/magic-view-v0.1.2.zip",
+    "Sha256": "53cd3034df1cbd56122e9b719345521d5e27253cdd4597335321c3186088dd39"
+  },
+  {
+    "Id": "magic-community",
+    "Name": "Magic 视界社区版适配",
+    "Description": "通过 Magic.ToolbarExtension/1 嵌入社区版原生顶部栏；在顶部栏右键「模块」中启用 AI Dynamic Island。保留旧版 Seelen 支持。",
+    "Version": "0.3.8",
+    "MinimumHostVersion": "0.9.1",
+    "Repository": "littletaro97-arch/AI-Dynamic-Island",
+    "DownloadUrl": "https://github.com/littletaro97-arch/AI-Dynamic-Island/releases/download/v0.9.2/magic-community-v0.3.8.zip",
+    "Sha256": "abe886f1e4d64081c9f256b0df6bb5f07fa5aa149ad789a2d7262d18f84dc7bc"
+  }
+]

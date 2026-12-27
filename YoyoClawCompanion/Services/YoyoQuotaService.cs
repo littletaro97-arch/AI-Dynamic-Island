@@ -5,6 +5,11 @@ namespace YoyoClawCompanion.Services;
 
 internal sealed class YoyoQuotaService
 {
+    private sealed record BalanceCache(long Length, DateTime Write, DateTimeOffset Updated,
+        DateTimeOffset ReadAt, (double? Remaining, double? Total)? Balance);
+    private BalanceCache? cached;
+    internal void Invalidate() => cached = null;
+
     public (double? Remaining, double? Total) Read()
     {
         var now = DateTimeOffset.UtcNow;
@@ -26,9 +31,16 @@ internal sealed class YoyoQuotaService
         try
         {
             using var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            stream.Seek(Math.Max(0, stream.Length - 256 * 1024), SeekOrigin.Begin);
+            var length = stream.Length;
+            var write = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
+            if (cached is { } last && last.Length == length && last.Write == write && last.Updated == updated
+                && now >= last.ReadAt && now - last.ReadAt < TimeSpan.FromSeconds(10))
+                return last.Balance ?? local;
+            stream.Seek(Math.Max(0, length - 256 * 1024), SeekOrigin.Begin);
             using var reader = new StreamReader(stream);
-            return ParseBalanceLog(reader.ReadToEnd(), updated, now) ?? local;
+            var balance = ParseBalanceLog(reader.ReadToEnd(), updated, now);
+            cached = new(length, write, updated, now, balance);
+            return balance ?? local;
         }
         catch { return local; }
     }

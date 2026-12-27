@@ -27,6 +27,7 @@ internal static class Program
     {
         var app=new ControlTestApp { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var main=new MainWindow();
+        foreach (var field in new[]{"_yoyoInstalled","_codexInstalled","_workBuddyInstalled","_deepSeekInstalled"}) typeof(MainWindow).GetField(field,Flags)!.SetValue(main,true);
         var window=(SettingsWindow)Activator.CreateInstance(typeof(SettingsWindow),Flags,null,[main],null)!;
         typeof(SettingsWindow).GetField("_loading",Flags)!.SetValue(window,true);
         var root=(FrameworkElement)window.Content;Layout(root);

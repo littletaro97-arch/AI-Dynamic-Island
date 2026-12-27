@@ -114,7 +114,7 @@ internal sealed class StatusModel
         var length=max-1;if(length>0&&char.IsHighSurrogate(normalized[length-1]))length--;
         return normalized[..length]+"…";
     }
-    internal static Snapshot Parse(string json,DateTimeOffset now)
+    internal static Snapshot Parse(string json,DateTimeOffset now, bool includeOffice=false)
     {
         using var doc=JsonDocument.Parse(json);var root=doc.RootElement;
         var stale=!root.TryGetProperty("updatedAt",out var updated)||!updated.TryGetDateTimeOffset(out var timestamp)||now-timestamp>TimeSpan.FromSeconds(45)||timestamp>now.AddSeconds(10);
@@ -122,12 +122,21 @@ internal sealed class StatusModel
         foreach(var (key,name,quota,label) in new[]{("codex","Codex","fiveHourRemainingPercent","5小时"),("workBuddy","WorkBuddy","credits",""),("yoyo","YOYO","points","")}) {
             if(!root.TryGetProperty(key,out var data)||!Bool(data,"running"))continue;
             var value=data.TryGetProperty(quota,out var q)&&q.ValueKind==JsonValueKind.Number&&q.TryGetDouble(out var n)?(key=="codex"?n.ToString("0",CultureInfo.InvariantCulture)+"%":n.ToString("0.##",CultureInfo.InvariantCulture)):"—";
+            var period = label;
+            if(key=="codex" && value=="—" && data.TryGetProperty("weeklyRemainingPercent",out var weekly)
+                && weekly.ValueKind==JsonValueKind.Number && weekly.TryGetInt32(out var percent) && percent is >=0 and <=100)
+            {
+                period="本周";
+                value=percent.ToString(CultureInfo.InvariantCulture)+"%";
+            }
             var state=stale?"stale":Bool(data,"requiresConfirmation")?"attention":Bool(data,"busy")?"busy":"idle";
             DateTimeOffset? at=data.TryGetProperty("recentResponseAt",out var t)&&t.ValueKind==JsonValueKind.String&&t.TryGetDateTimeOffset(out var completed)?completed:null;
-            var longValue=stale?"—":state=="attention"?"等待确认":(label.Length>0?label+" ":"")+value;
+            if (includeOffice && key=="workBuddy" && value=="—")
+                value = state=="busy" ? "执行中" : Bool(data,"available") ? "空闲" : "在线";
+            var longValue=stale?"—":state=="attention"?"等待确认":(period.Length>0?period+" ":"")+value;
             var previewKey=key=="yoyo"?"result":"summary";
             var preview=key!="codex"&&data.TryGetProperty(previewKey,out var p)&&p.ValueKind==JsonValueKind.String?OneLine(p.GetString()??"",2048):null;
-            items.Add(new(name,longValue,stale?"—":state=="attention"?"待确认":value,state,at,preview));
+            items.Add(new(name,longValue,stale?"—":state=="attention"?"待确认":period=="本周"?"周"+value:value,state,at,preview));
         }
         if(root.TryGetProperty("deepSeek",out var deep)&&(Bool(deep,"IsRunning")||Bool(deep,"running"))) {
             var dsState=deep.TryGetProperty("State",out var s)&&s.ValueKind==JsonValueKind.String?s.GetString():"unknown";
@@ -135,6 +144,16 @@ internal sealed class StatusModel
             var state=stale?"stale":!available?"unknown":dsState=="decision"?"attention":dsState=="running"?"busy":"idle";
             var value=state switch{"stale"=>"—","unknown"=>"状态未知","attention"=>"等待确认","busy"=>"执行中",_=>"空闲"};
             items.Add(new("DeepSeek Harness",value,value,state,null));
+        }
+        if(includeOffice)
+        {
+            foreach(var (key,name) in new[]{("doubao","豆包工作"),("qwen","千问办公")})
+            {
+                if(!root.TryGetProperty(key,out var app)||app.ValueKind!=JsonValueKind.Object||!Bool(app,"running"))continue;
+                var busy=Bool(app,"busy");
+                var value=stale?"—":busy?"生成中":Bool(app,"foreground")?"前台":"在线";
+                items.Add(new(name,value,value,stale?"stale":busy?"busy":"online",null));
+            }
         }
         if(items.Count==0)items.Add(new("AI","未运行","未运行","offline",null));
         return new(items,stale?"状态已过期":null);

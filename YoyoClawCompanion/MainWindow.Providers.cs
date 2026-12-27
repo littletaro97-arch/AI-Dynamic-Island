@@ -25,7 +25,8 @@ public partial class MainWindow
     private void SaveProviderSuppression()
     {
         _settings.SuppressedOfflineProviders = _suppressedProviders.ToArray();
-        if (IsLoaded) AppSettings.Save(_settings);
+        if (_renderOutput != null) { _renderOutput.Send(new RenderReply("hidden", Hidden: _settings.SuppressedOfflineProviders)); return; }
+        if (IsLoaded || IsRenderHost) PersistSettingsAsync();
     }
 
     private void UpdateSuppressedProviders(bool yoyo, bool codex, bool buddy, bool deepSeek)

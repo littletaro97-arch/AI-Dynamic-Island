@@ -37,7 +37,7 @@ internal sealed class CodexStatusService : IDisposable
     private const int LifecycleTailBytes = 1024 * 1024;
     private const int ExpandedLifecycleTailBytes = 4 * 1024 * 1024;
     private static readonly TimeSpan LimitRefreshInterval = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan LimitFailureRetryInterval = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan LimitFailureRetryInterval = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan InitializeTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan LimitsTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan StaleStartedAfter = TimeSpan.FromHours(2);
@@ -79,13 +79,14 @@ internal sealed class CodexStatusService : IDisposable
         _lifecycleCache.Clear();
         _completionCache.Clear();
         _decisionCache.Clear();
+        _paginated.ClearCache();
         _sourceCache.Clear();
         LastError = null;
     }
 
     public async Task<CodexStatus> ReadAsync(bool detectActivity, bool readLimits, bool? isRunning = null)
     {
-        if (readLimits) EnsureLimitRefreshStarted();
+        if (readLimits && isRunning != false) EnsureLimitRefreshStarted();
         return await Task.Run(() => ReadStatus(detectActivity, readLimits, isRunning));
     }
 
@@ -94,6 +95,7 @@ internal sealed class CodexStatusService : IDisposable
         _candidateFiles = null;
         var watch = Stopwatch.StartNew();
         var running = isRunning ?? IsCodexRunning();
+        if (!running) _paginated.ClearCache();
         var activity = running && detectActivity ? ReadActivityState() : default;
         var completion = running ? ReadRecentCompletion() : default;
         var decision = running && detectActivity ? ReadDecisionState() : null;
@@ -108,7 +110,14 @@ internal sealed class CodexStatusService : IDisposable
         string? limitsError;
         lock (_limitsGate)
         {
-            limits = _cachedLimits;
+            limits = readLimits && running ? _cachedLimits : null;
+            if (limits != null)
+            {
+                var now = DateTimeOffset.UtcNow;
+                if (limits.FiveHourResetsAt <= now) limits = limits with { FiveHour = null, FiveHourResetsAt = null };
+                if (limits.WeeklyResetsAt <= now) limits = limits with { Weekly = null, WeeklyResetsAt = null };
+                if (limits.FiveHour == null && limits.Weekly == null) limits = null;
+            }
             limitReadMilliseconds = _lastLimitReadMilliseconds;
             limitsLoading = readLimits && _limitRefreshTask is { IsCompleted: false };
             limitsError = _lastLimitError;
@@ -146,7 +155,6 @@ internal sealed class CodexStatusService : IDisposable
         {
             try
             {
-                file.Refresh();
                 var revision = _sessionIndex.RevisionFor(file.FullName);
                 if (!_decisionCache.TryGetValue(file.FullName, out var cached) || cached.Length != file.Length || cached.WriteAt != file.LastWriteTimeUtc || cached.Revision != revision)
                 {
@@ -180,7 +188,11 @@ internal sealed class CodexStatusService : IDisposable
     private async Task RefreshLimitsAsync(int generation)
     {
         var watch = Stopwatch.StartNew();
-        var limits = await ReadLimitsAsync();
+        // Prefer a fresh, explicitly identified local quota event to starting a second
+        // Codex process. A missing, expired or non-Codex event falls back to RPC.
+        var limits = RecentLimits();
+        if (limits == null) limits = await ReadLimitsAsync();
+        else LastError = null;
         watch.Stop();
         string? failure = null;
         lock (_limitsGate)
@@ -228,7 +240,6 @@ internal sealed class CodexStatusService : IDisposable
 
     private CompletionSnapshot ReadCompletion(FileInfo file)
     {
-        file.Refresh();
         var revision = _sessionIndex.RevisionFor(file.FullName);
         if (_completionCache.TryGetValue(file.FullName, out var cached)
             && cached.Length == file.Length
@@ -314,7 +325,6 @@ internal sealed class CodexStatusService : IDisposable
 
     private bool IsUserSession(FileInfo file)
     {
-        file.Refresh();
         if (_sourceCache.TryGetValue(file.FullName, out var cached)
             && cached.Created == file.CreationTimeUtc && file.Length >= cached.Length)
         {
@@ -336,7 +346,6 @@ internal sealed class CodexStatusService : IDisposable
 
     private LifecycleSnapshot ReadLifecycle(FileInfo file, DateTimeOffset now)
     {
-        file.Refresh();
         var revision = _sessionIndex.RevisionFor(file.FullName);
         if (_lifecycleCache.TryGetValue(file.FullName, out var cached)
             && cached.Length == file.Length
@@ -412,6 +421,45 @@ internal sealed class CodexStatusService : IDisposable
     {
         var oneLine = string.Join(" ", value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         return oneLine.Length <= 600 ? oneLine : oneLine[..599] + "…";
+    }
+
+    private RateLimitsSnapshot? RecentLimits()
+    {
+        var now = DateTimeOffset.UtcNow;
+        RateLimitsSnapshot? newest = null;
+        var since = now.AddMinutes(-3);
+        try
+        {
+            foreach (var file in _sessionIndex.Find(ActivityCandidateLimit).Take(4))
+            {
+                if (file.LastWriteTimeUtc < since.UtcDateTime) break;
+                foreach (var line in JsonLineTailReader.Read(file.FullName, 256 * 1024, ["\"rate_limits\""]))
+                {
+                    if (line.Length > 16384 || !line.Contains("\"token_count\"", StringComparison.Ordinal)) continue;
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(line);
+                        var root = doc.RootElement;
+                        if (root.ValueKind != JsonValueKind.Object || Text(root,"type") != "event_msg" ||
+                            !DateTimeOffset.TryParse(Text(root,"timestamp"),out var time) || time <= since || time > now.AddSeconds(5) ||
+                            !root.TryGetProperty("payload",out var payload) || payload.ValueKind != JsonValueKind.Object ||
+                            Text(payload,"type") != "token_count" || !payload.TryGetProperty("rate_limits",out var data) ||
+                            data.ValueKind != JsonValueKind.Object || Text(data,"limit_id") != "codex") continue;
+                        var result = ParseLimits(data);
+                        if (result.FiveHourResetsAt is not { } a || a <= now)
+                            result = result with { FiveHour = null, FiveHourResetsAt = null };
+                        if (result.WeeklyResetsAt is not { } b || b <= now)
+                            result = result with { Weekly = null, WeeklyResetsAt = null };
+                        if (result.FiveHour == null && result.Weekly == null) continue;
+                        newest = result;
+                        since = time;
+                    }
+                    catch (JsonException) { }
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+        return newest;
     }
 
     private async Task<RateLimitsSnapshot?> ReadLimitsAsync()
@@ -499,11 +547,11 @@ internal sealed class CodexStatusService : IDisposable
         foreach (var name in new[] { "primary", "secondary" })
         {
             if (!root.TryGetProperty(name, out var window) || window.ValueKind != JsonValueKind.Object) continue;
-            var duration = Number(window, "windowDurationMins");
-            var used = Number(window, "usedPercent");
-            if (duration is null || used is null) continue;
+            var duration = Number(window, "windowDurationMins") ?? Number(window, "window_minutes");
+            var used = Number(window, "usedPercent") ?? Number(window, "used_percent");
+            if (duration is null || used is null || used < 0 || used > 100) continue;
             var remaining = (int)Math.Round(Math.Clamp(100 - used.Value, 0, 100));
-            var resetsAt = UnixTime(window, "resetsAt");
+            var resetsAt = UnixTime(window, "resetsAt") ?? UnixTime(window, "resets_at");
             if (Math.Abs(duration.Value - 300) < 1) { fiveHour = remaining; fiveHourResetsAt = resetsAt; }
             if (Math.Abs(duration.Value - 10080) < 1) { weekly = remaining; weeklyResetsAt = resetsAt; }
         }
@@ -513,14 +561,14 @@ internal sealed class CodexStatusService : IDisposable
     private static DateTimeOffset? UnixTime(JsonElement root, string name)
     {
         if (!root.TryGetProperty(name, out var value)) return null;
-        if (value.TryGetInt64(out var seconds))
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var seconds))
         {
             try { return seconds > 100_000_000_000 ? DateTimeOffset.FromUnixTimeMilliseconds(seconds) : DateTimeOffset.FromUnixTimeSeconds(seconds); } catch { return null; }
         }
         return value.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(value.GetString(), out var parsed) ? parsed : null;
     }
 
-    private static double? Number(JsonElement root, string name) => root.TryGetProperty(name, out var value) && value.TryGetDouble(out var number) ? number : null;
+    private static double? Number(JsonElement root, string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number) ? number : null;
     private static string Text(JsonElement root, string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
 
     private static bool IsCodexRunning()

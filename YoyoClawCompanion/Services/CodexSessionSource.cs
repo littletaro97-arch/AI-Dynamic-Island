@@ -11,9 +11,9 @@ internal static class CodexSessionSource
         try
         {
             using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var bytes = new byte[16 * 1024];
+            Span<byte> bytes = stackalloc byte[16 * 1024];
             var count = stream.Read(bytes);
-            return Read(bytes.AsSpan(0, count));
+            return Read(bytes[..count]);
         }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }

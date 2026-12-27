@@ -35,10 +35,13 @@ public partial class MainWindow : Window
     private readonly CodexStatusService _codexStatusService = new();
     private readonly YoyoCheckinService _yoyoCheckinService = new();
     private readonly GitHubUpdateService _updateService = new();
-    private readonly ContextMenu _islandMenu = new();
+    private ContextMenu _islandMenu = null!; // Created with the ordinary view.
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private CancellationTokenSource? _checkinCancellation;
     private YoyoCheckinSchedule _yoyoCheckinSchedule = new();
+    private (bool Doubao, bool Qwen)? _officeVisibility;
+    private readonly OfficeAssistantReader _officeReader = new();
+    private OfficeAssistantStatus _doubao = new(false, 0, false), _qwen = new(false, 0, false);
     private readonly LatestSnapshotQueue<object> _statusSnapshots = new(StatusSnapshotStore.Write);
     private bool? _appliedLightTheme;
     private bool _hasAsyncSettingsSave;
@@ -54,8 +57,7 @@ public partial class MainWindow : Window
     private string? _plainSummaryText;
     private Brush? _plainSummaryBrush;
     private bool _plainSummaryScroll;
-    private IslandSettings _settings = AppSettings.Load();
-    private SettingsWindow? _settingsWindow;
+    private IslandSettings _settings;
     private bool _holdArmed, _dragging, _dragMoved, _refreshing, _expanded, _finishingGesture;
     private bool _manualCollapseUntilPointerExit, _refreshAfterCurrent, _fullResetAfterCurrent;
     private bool _collapseHandlePressed, _suppressCollapseHandleClick;
@@ -92,20 +94,41 @@ public partial class MainWindow : Window
     private AnimationClock? _summaryMarqueeClock;
     private double _summaryMarqueeBaseSpeed;
     private (string Text, double Width, double Viewport, double Speed)? _summaryMarqueeKey;
-    private readonly Task<CodexResetReminderTracker> _codexResetReminders = Task.Run(() => CodexResetReminderTracker.Load(CodexResetReminderTracker.StatePath));
+    private readonly Lazy<Task<CodexResetReminderTracker>> _codexResetReminders =
+        new(() => Task.Run(() => CodexResetReminderTracker.Load(CodexResetReminderTracker.StatePath)));
     private string? _highlightedProvider;
-    private bool _yoyoInstalled, _codexInstalled, _workBuddyInstalled;
+    private bool _doubaoInstalled, _qwenInstalled, _yoyoInstalled, _codexInstalled, _workBuddyInstalled;
     private readonly Dictionary<string, DateTimeOffset> _headlineBusySeenAt = new(StringComparer.OrdinalIgnoreCase);
 
-    public MainWindow()
+    public MainWindow() : this(AppSettings.Load()) { }
+
+    internal bool ViewCreated { get; private set; }
+
+    // No HWND or XAML is needed to publish snapshots. Materialize once, before
+    // first Show or a user action which needs a WPF owner/menu.
+    private void EnsureIslandView([System.Runtime.CompilerServices.CallerMemberName] string reason = "")
     {
+        if (ViewCreated) return;
+        TracePresentation("create-" + reason, _plugins?.PresenterId);
         InitializeComponent();
         IslandShadowLayer.Attach(Island, (System.Windows.Media.Effects.Effect)FindResource("IslandShadow"));
-        InitializeProviderSuppression();
-        InitializeSystemNotifications();
         SummaryViewport.SizeChanged += (_, _) => ScheduleSummaryMarquee();
         Icon = App.CreateWindowIcon();
         ConfigureIslandMenu();
+        ViewCreated = true;
+        if (_deferredWindow)
+        {
+            HideIslandForFocusMode();
+            if (ExternalPresentationActive) ApplySettings(_settings, false);
+        }
+    }
+
+    internal MainWindow(IslandSettings settings, bool deferView = false)
+    {
+        _settings = settings;
+        if (!deferView) EnsureIslandView();
+        InitializeProviderSuppression();
+        InitializeSystemNotifications();
         Loaded += OnLoaded;
         SourceInitialized += (_, _) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(WindowProc);
         _refreshTimer.Tick += async (_, _) => await RefreshStatusAsync();
@@ -120,7 +143,7 @@ public partial class MainWindow : Window
         _codexStatusService.LimitsUpdated += CodexLimitsUpdated;
         Deactivated += MainWindow_Deactivated;
         SystemEvents.UserPreferenceChanged += SystemThemeChanged;
-        Closed += (_, _) => { StopMagic(); _statusSnapshots.Stop(); if (_hasAsyncSettingsSave) AppSettings.Save(_settings); _checkinCancellation?.Cancel(); _checkinCancellation?.Dispose(); _lifetimeCancellation.Cancel(); _lifetimeCancellation.Dispose(); StopSummaryMarquee(); StopWindowTimers(); _codexStatusService.LimitsUpdated -= CodexLimitsUpdated; _codexStatusService.Dispose(); _workBuddyStatusService.Dispose(); _deepSeekStatusService.Dispose(); SystemEvents.UserPreferenceChanged -= SystemThemeChanged; };
+        Closed += (_, _) => { StopPlugins(); _statusSnapshots.Stop(); if (_hasAsyncSettingsSave) AppSettings.Save(_settings); _checkinCancellation?.Cancel(); _checkinCancellation?.Dispose(); _lifetimeCancellation.Cancel(); _lifetimeCancellation.Dispose(); StopSummaryMarquee(); StopWindowTimers(); _codexStatusService.LimitsUpdated -= CodexLimitsUpdated; _codexStatusService.Dispose(); _workBuddyStatusService.Dispose(); _deepSeekStatusService.Dispose(); SystemEvents.UserPreferenceChanged -= SystemThemeChanged; };
     }
 
     private void StopWindowTimers()
@@ -136,14 +159,26 @@ public partial class MainWindow : Window
     internal event EventHandler? ProviderAvailabilityChanged;
     private double CollapsedHeight => _settings.IslandHeight;
     internal void OpenHomeFromExternalRequest() => OpenHome();
+    internal void OpenRenderingOptionsFromExternalRequest()
+    {
+        OpenSettingsInterface(revealField: "UseSoftwareRendering");
+    }
     internal void RefreshFromExternalRequest() => _ = ResetAndRefreshStatusAsync();
     internal void NotifyStatusChangedFromExternalRequest()
     {
+        if (!ViewCreated && !_servicesStarted) return; // First service poll is still pending.
         if (_refreshing) _refreshAfterCurrent = true;
         else _ = RefreshStatusAsync();
     }
     internal void WakeFromTray()
     {
+        if (IsRenderHost && !ExternalPresentationActive)
+        {
+            if (_renderer is { Stopping: false }) _renderer.Send(new("wake"));
+            else _rendererWake = true;
+            return;
+        }
+        if (ExternalPresentationActive || !ViewCreated) return;
         _lastStateChangeAt = DateTimeOffset.Now;
         _inactivityHidden = false;
         _trayWakeActive = true;
@@ -178,18 +213,14 @@ public partial class MainWindow : Window
 
     private void ConfigureIslandMenu()
     {
+        _islandMenu = new ContextMenu();
         _islandMenu.Style = (Style)FindResource("IslandContextMenuStyle");
-        _islandMenu.Opened += (_, _) => {
-            if(MagicActive){RebuildMagicMenu();Dispatcher.BeginInvoke(StartMagicMenuDismiss,System.Windows.Threading.DispatcherPriority.Loaded);}
-            else {RestoreMagicMenuChrome();RebuildIslandMenu();}
-        };
+        _islandMenu.Opened += (_, _) => RebuildIslandMenu();
         _islandMenu.Closed += (_, _) =>
         {
-            _magicMenuDismiss?.Dispose();_magicMenuDismiss=null;
             if (!_trayWakeActive && !Island.IsMouseOver && _expanded) _leaveTimer.Start();
         };
-        Island.ContextMenu = _islandMenu;
-        RebuildIslandMenu();
+        Island.ContextMenu = _islandMenu; // Items are rebuilt on Opened from the current providers.
     }
 
     private void RebuildIslandMenu()
@@ -206,12 +237,12 @@ public partial class MainWindow : Window
             _islandMenu.Items.Add(item);
         }
         _islandMenu.Items.Add(CreateIslandSeparator());
-        _islandMenu.Items.Add(CreateIslandMenuItem("重置并重新检测", "MenuRefreshIcon", async (_, _) => await ResetAndRefreshStatusAsync()));
+        _islandMenu.Items.Add(CreateIslandMenuItem("重置并重新检测", "MenuRefreshIcon", (_, _) => RequestReset()));
         _islandMenu.Items.Add(CreateIslandMenuItem("复制最近结果", "MenuCopyIcon", (_, _) => CopyLatestResult()));
         var wide = CreateIslandSeparator();
         wide.Margin = new Thickness(0, 9, 0, 5);
         _islandMenu.Items.Add(wide);
-        var exit = CreateIslandMenuItem("退出", "MenuExitIcon", (_, _) => Application.Current.Shutdown());
+        var exit = CreateIslandMenuItem("退出", "MenuExitIcon", (_, _) => ExitIsland());
         exit.Tag = "danger";
         _islandMenu.Items.Add(exit);
     }
@@ -245,6 +276,7 @@ public partial class MainWindow : Window
     private async Task ResetAndRefreshStatusAsync()
     {
         if (_lifetimeCancellation.IsCancellationRequested) return;
+        if (!IsRenderHost) EnsureIslandView();
         if (_refreshing)
         {
             _fullResetAfterCurrent = true;
@@ -273,6 +305,14 @@ public partial class MainWindow : Window
         CancelNotificationHold();
         DiscardSystemToasts();
         UpdateRecentNotice();
+        if (IsRenderHost)
+        {
+            _latestRenderState = null;
+            _renderer?.Send(new("reset"));
+            await RefreshStatusAsync();
+            if (!_lifetimeCancellation.IsCancellationRequested) _refreshTimer.Start();
+            return;
+        }
         HeadlineText.Text = "正在重新检测";
         HeadlineText.Foreground = BusyBrush;
         SetPlainSummary("旧状态已清除 · 正在重新抓取");
@@ -288,6 +328,7 @@ public partial class MainWindow : Window
         ShowIslandForFocusMode(animate: true);
         ExpandIsland(true);
 
+        if (_renderOutput != null) return;
         await RefreshStatusAsync();
         if (!_lifetimeCancellation.IsCancellationRequested) _refreshTimer.Start();
     }
@@ -298,7 +339,8 @@ public partial class MainWindow : Window
         speed = Math.Clamp(speed, 8, 80);
         if (_settings.QuotaScrollSpeed == speed) return;
         _settings.QuotaScrollSpeed = speed;
-        ScheduleSummaryMarquee();
+        if (IsRenderHost) SendRenderSettings();
+        else ScheduleSummaryMarquee();
         if (persist) PersistSettingsAsync();
     }
 
@@ -324,7 +366,13 @@ public partial class MainWindow : Window
         settings.ProviderOrder = NormalizeProviderOrder(settings.ProviderOrder);
         settings.PositionPreset = NormalizePositionPreset(settings.PositionPreset);
         _settings = settings;
-        UpdateMagicSettings();
+        var officeVisibility = (settings.ShowDoubao, settings.ShowQwen);
+        if (_officeVisibility != officeVisibility)
+        {
+            _officeVisibility = officeVisibility;
+            if (_servicesStarted && ExternalPresentationActive) NotifyStatusChangedFromExternalRequest();
+        }
+        UpdatePluginSettings();
         if (_appliedUnchangedAutoHide != settings.EnableUnchangedAutoHide
             || Math.Abs(_appliedUnchangedAutoHideMinutes - settings.UnchangedAutoHideMinutes) > .01)
         {
@@ -335,7 +383,13 @@ public partial class MainWindow : Window
             _inactivityHidden = false;
             if (wasHiddenByInactivity && IsLoaded) ShowIslandForFocusMode(animate: true);
         }
-        if (!settings.EnableReverseHover || MagicActive) RestoreReverseHoverIsland();
+        if (!ViewCreated)
+        {
+            SendRenderSettings();
+            ApplyBackgroundSettings(settings, persist, refreshStatus);
+            return;
+        }
+        if (!settings.EnableReverseHover || ExternalPresentationActive) RestoreReverseHoverIsland();
         else if (!_expanded && !_islandAnimationInProgress && !_notificationHoldActive)
         {
             if (IsLoaded && Island.IsMouseOver) Dispatcher.BeginInvoke(HideIslandForReverseHover, DispatcherPriority.Input);
@@ -369,17 +423,7 @@ public partial class MainWindow : Window
         ApplyTheme();
         if (_activeWindowsToast is not null) { FillSystemToastBatch(); UpdateRecentNotice(); SetSystemToastHeader(); }
         IslandShadowLayer.SetEnabled(settings.ShowShadow, IsLoaded);
-        ((App)Application.Current).SetTrayIconVisible(settings.ShowTrayIcon);
-        if (!App.IsPreviewMode) StartupRegistration.SetEnabled(settings.StartWithWindows);
-        if (settings.EnableFullscreenActiveOnly && !MagicActive) _fullscreenTimer.Start();
-        else
-        {
-            _fullscreenTimer.Stop();
-            _fullscreenOverrideActive = false;
-        }
-        if (persist) PersistSettingsAsync();
-        if (refreshStatus && IsLoaded) _ = RefreshStatusAsync();
-        if (IsLoaded && _systemNotificationEnabled != settings.EnableSystemNotifications) _ = ConfigureSystemNotificationsAsync();
+        ApplyBackgroundSettings(settings, persist, refreshStatus);
         if (IsLoaded && _positionInitialized)
         {
             if (!_expanded)
@@ -396,13 +440,40 @@ public partial class MainWindow : Window
         if (!preserveMarquee || _summaryMarqueeKey?.Speed != settings.QuotaScrollSpeed) ScheduleSummaryMarquee();
     }
 
+    private void ApplyBackgroundSettings(IslandSettings settings, bool persist, bool refreshStatus)
+    {
+        if (_renderOutput != null)
+        {
+            if (!settings.EnableSystemNotifications)
+            {
+                _pendingSystemToasts.Clear();
+                if (_activeWindowsToast != null) EndCompletionNotice();
+            }
+            if (settings.EnableFullscreenActiveOnly && !_renderOffscreen) _fullscreenTimer.Start();
+            else { _fullscreenTimer.Stop(); _fullscreenOverrideActive = false; }
+            return;
+        }
+        ((App)Application.Current).SetTrayIconVisible(settings.ShowTrayIcon);
+        if (!App.IsPreviewMode) StartupRegistration.SetEnabled(settings.StartWithWindows);
+        if (ViewCreated && settings.EnableFullscreenActiveOnly && !ExternalPresentationActive) _fullscreenTimer.Start();
+        else
+        {
+            _fullscreenTimer.Stop();
+            _fullscreenOverrideActive = false;
+        }
+        if (persist) PersistSettingsAsync();
+        if (refreshStatus && (IsLoaded || _deferredWindow)) _ = RefreshStatusAsync();
+        if ((IsLoaded || _servicesStarted) && _systemNotificationEnabled != settings.EnableSystemNotifications) _ = ConfigureSystemNotificationsAsync();
+    }
+
     internal void ApplyPresetSettings(IslandSettings settings)
     {
         var requestedX = settings.X;
         var requestedY = settings.Y;
         var requestedPreset = NormalizePositionPreset(settings.PositionPreset);
         ApplySettings(settings, persist: true, refreshStatus: true);
-        StartYoyoCheckinFromSettings();
+        if (_renderOutput == null) StartYoyoCheckinFromSettings();
+        if (IsRenderHost) { SendRenderSettings(preset: true); return; }
         if (!IsLoaded || !_positionInitialized) return;
 
         if (settings.PrimaryDisplayPosition is not null)
@@ -434,8 +505,8 @@ public partial class MainWindow : Window
         var showTwoRows = (textSize + 2) * 1.3 + textSize * 1.3 <= CollapsedHeight - 4;
         HeadlineText.FontSize = showTwoRows ? textSize + 2 : textSize + 1;
         SummaryText.FontSize = SummaryTextClone.FontSize = showTwoRows ? textSize : textSize + 1;
-        YoyoLabel.FontSize = CodexLabel.FontSize = WorkBuddyLabel.FontSize = DeepSeekLabel.FontSize = textSize + 1;
-        StateText.FontSize = PointsText.FontSize = CodexStateText.FontSize = WorkBuddyStateText.FontSize = DeepSeekStateText.FontSize = textSize;
+        YoyoLabel.FontSize = CodexLabel.FontSize = WorkBuddyLabel.FontSize = DeepSeekLabel.FontSize = DoubaoLabel.FontSize = QwenLabel.FontSize = textSize + 1;
+        StateText.FontSize = PointsText.FontSize = CodexStateText.FontSize = WorkBuddyStateText.FontSize = DeepSeekStateText.FontSize = DoubaoStateText.FontSize = QwenStateText.FontSize = textSize;
         RecentResultText.FontSize = textSize;
 
         var lineHeight = Math.Ceiling(textSize * 1.45);
@@ -495,6 +566,8 @@ public partial class MainWindow : Window
         "codex" => _codexInstalled,
         "workbuddy" => _workBuddyInstalled,
         "deepseek" => _deepSeekInstalled,
+        "doubao" => _doubaoInstalled,
+        "qwen" => _qwenInstalled,
         _ => false
     };
 
@@ -504,6 +577,8 @@ public partial class MainWindow : Window
         "codex" => _settings.ShowCodex,
         "workbuddy" => _settings.ShowWorkBuddy,
         "deepseek" => _settings.ShowDeepSeek,
+        "doubao" => _settings.ShowDoubao,
+        "qwen" => _settings.ShowQwen,
         _ => false
     };
 
@@ -521,7 +596,9 @@ public partial class MainWindow : Window
             ["yoyo"] = YoyoIndicatorButton,
             ["codex"] = CodexIndicatorButton,
             ["workbuddy"] = WorkBuddyIndicatorButton,
-            ["deepseek"] = DeepSeekIndicatorButton
+            ["deepseek"] = DeepSeekIndicatorButton,
+            ["doubao"] = DoubaoIndicatorButton,
+            ["qwen"] = QwenIndicatorButton
         };
         foreach (var indicator in indicators.Values) IndicatorPanel.Children.Remove(indicator);
         foreach (var provider in ProviderOrder())
@@ -534,6 +611,7 @@ public partial class MainWindow : Window
 
     private void ApplyProviderVisibility()
     {
+        if (!ViewCreated) return;
         YoyoIndicatorButton.Visibility = IsProviderVisible("yoyo") ? Visibility.Visible : Visibility.Collapsed;
         CodexIndicatorButton.Visibility = IsProviderVisible("codex") ? Visibility.Visible : Visibility.Collapsed;
         WorkBuddyIndicatorButton.Visibility = IsProviderVisible("workbuddy") ? Visibility.Visible : Visibility.Collapsed;
@@ -542,7 +620,11 @@ public partial class MainWindow : Window
         WorkBuddyRowButton.Visibility = IsProviderVisible("workbuddy") ? Visibility.Visible : Visibility.Collapsed;
         PointsText.Visibility = IsProviderVisible("yoyo") && _settings.ShowYoyoCredits ? Visibility.Visible : Visibility.Collapsed;
         DeepSeekIndicatorButton.Visibility = IsProviderVisible("deepseek") ? Visibility.Visible : Visibility.Collapsed;
+        DoubaoIndicatorButton.Visibility = IsProviderVisible("doubao") ? Visibility.Visible : Visibility.Collapsed;
+        QwenIndicatorButton.Visibility = IsProviderVisible("qwen") ? Visibility.Visible : Visibility.Collapsed;
         DeepSeekRowButton.Visibility = IsProviderVisible("deepseek") ? Visibility.Visible : Visibility.Collapsed;
+        DoubaoRowButton.Visibility = IsProviderVisible("doubao") ? Visibility.Visible : Visibility.Collapsed;
+        QwenRowButton.Visibility = IsProviderVisible("qwen") ? Visibility.Visible : Visibility.Collapsed;
         ApplyExpandedContentOrder();
         _balanceSummaryKey = null;
     }
@@ -555,14 +637,16 @@ public partial class MainWindow : Window
         ExpandedRow1.Height = new GridLength(0);
         ExpandedRow2.Height = new GridLength(0);
         ExpandedRow3.Height = new GridLength(0);
-        ExpandedRow4.Height = new GridLength(0);
+        ExpandedRow6.Height = ExpandedRow5.Height = ExpandedRow4.Height = new GridLength(0);
 
         var rows = new Dictionary<string, UIElement[]>
         {
             ["yoyo"] = [StateDot, YoyoLabel, StateText, PointsText, YoyoRowButton],
             ["codex"] = [CodexDot, CodexLabel, CodexStateText, CodexRowButton],
             ["workbuddy"] = [WorkBuddyDot, WorkBuddyLabel, WorkBuddyStateText, WorkBuddyRowButton],
-            ["deepseek"] = [DeepSeekDot, DeepSeekLabel, DeepSeekStateText, DeepSeekRowButton]
+            ["deepseek"] = [DeepSeekDot, DeepSeekLabel, DeepSeekStateText, DeepSeekRowButton],
+            ["doubao"] = [DoubaoDot, DoubaoLabel, DoubaoStateText, DoubaoRowButton],
+            ["qwen"] = [QwenDot, QwenLabel, QwenStateText, QwenRowButton]
         };
         var order = VisibleProviderOrder();
         // A zero-height row does not hide its children. Hide the complete provider
@@ -572,7 +656,7 @@ public partial class MainWindow : Window
                 element.Visibility = IsProviderVisible(provider) && (element != PointsText || _settings.ShowYoyoCredits)
                     ? Visibility.Visible : Visibility.Collapsed;
         var replyRow = replyFirst ? 0 : order.Length;
-        var definitions = new[] { ExpandedRow0, ExpandedRow1, ExpandedRow2, ExpandedRow3, ExpandedRow4 };
+        var definitions = new[] { ExpandedRow0, ExpandedRow1, ExpandedRow2, ExpandedRow3, ExpandedRow4, ExpandedRow5, ExpandedRow6 };
         definitions[replyRow].Height = new GridLength(1, GridUnitType.Star);
         for (var index = 0; index < order.Length; index++)
         {
@@ -649,7 +733,7 @@ public partial class MainWindow : Window
     private IntPtr WindowProc(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (message != 0x0084) return IntPtr.Zero;
-        if (MagicActive) { handled = true; return new IntPtr(-1); }
+        if (ExternalPresentationActive) { handled = true; return new IntPtr(-1); }
         if (_focusModeHidden || _reverseHoverHidden || Island.Visibility != Visibility.Visible)
         {
             handled = true;
@@ -674,20 +758,37 @@ public partial class MainWindow : Window
             Top = y;
             await Dispatcher.InvokeAsync(() => { if (!_lifetimeCancellation.IsCancellationRequested) ClampCollapsedPosition(); }, DispatcherPriority.Loaded);
         }
-        else ResetPosition();
+        else if (!_renderOffscreen) ResetPosition();
         if (_lifetimeCancellation.IsCancellationRequested) return;
         _collapsedAnchorTop = Top;
         OrientCollapsedIsland();
         _positionInitialized = true;
         InitializeDisplayPlacements();
-        if (_settings.EnableSystemNotifications) _ = ConfigureSystemNotificationsAsync();
-        await InitializeMagicAsync();
-        await RefreshStatusAsync();
+        if (_renderOutput != null)
+        {
+            if (!_renderOffscreen)
+            {
+                UpdateFullscreenOverride();
+                _zOrderTimer.Start();
+            }
+            _renderLoaded.TrySetResult();
+            return;
+        }
+        if (_plugins == null) await InitializePluginsAsync();
         if (_lifetimeCancellation.IsCancellationRequested) return;
-        _refreshTimer.Start();
-        if (_settings.AutoCheckForUpdates) _ = _updateService.CheckAsync();
-        _zOrderTimer.Start();
-        if (_settings.EnableFullscreenActiveOnly && !MagicActive) _fullscreenTimer.Start();
+        StartOrdinaryServices();
+    }
+
+    internal void StartOrdinaryServices()
+    {
+        if (_servicesStarted)
+        {
+            if (!ExternalPresentationActive) ResumeOrdinaryPresentation();
+            return;
+        }
+        StartServices();
+        if (!ExternalPresentationActive) _zOrderTimer.Start();
+        if (_settings.EnableFullscreenActiveOnly && !ExternalPresentationActive) _fullscreenTimer.Start();
     }
 
     private void SavePosition()
@@ -703,6 +804,14 @@ public partial class MainWindow : Window
 
     private void PersistSettingsAsync()
     {
+        if (_renderOutput != null)
+        {
+            if (_positionInitialized)
+                _renderOutput.Send(new RenderReply("position", new(_settings.X, _settings.Y, _settings.PositionPreset,
+                    _settings.PreferredDisplayId, _settings.PrimaryDisplayPosition, _settings.SecondaryDisplayPositions)));
+            return;
+        }
+        if (_renderOffscreen) return;
         _hasAsyncSettingsSave = true;
         _ = AppSettings.SaveAsync(_settings);
     }
@@ -710,15 +819,23 @@ public partial class MainWindow : Window
     private async Task RefreshStatusAsync()
     {
         if (_lifetimeCancellation.IsCancellationRequested) return;
+        if (_renderOutput != null) { _renderOutput.Send(new RenderReply("refresh")); return; }
         TryStartYoyoCheckin();
         if (_refreshing) return;
         _refreshing = true;
         try
         {
             CaptureExecutablePaths();
-            var presence = await Task.Run(ApplicationLocator.CaptureProviderPresence);
+            var readQwen = _settings.ShowQwen;
+            var (presence, qwen) = await Task.Run(() =>
+            {
+                var captured = ApplicationLocator.CaptureProviderPresence();
+                return (captured, readQwen ? _officeReader.ReadQwen(captured) :
+                    new OfficeAssistantStatus(captured.QwenProcesses > 0, captured.QwenProcesses, captured.QwenForeground));
+            });
+            _doubao = new(presence.DoubaoProcesses > 0, presence.DoubaoProcesses, presence.DoubaoForeground);
+            _qwen = qwen;
             if (_lifetimeCancellation.IsCancellationRequested) return;
-            if (presence.Magic && !_magicInstalled) { _magicInstalled = true; CheckMagicMode(); MagicModeChanged?.Invoke(this, EventArgs.Empty); }
             var workBuddyTask = MeasureAsync(_workBuddyStatusService.ReadAsync(presence.WorkBuddy));
             var workBuddyCreditsTask = MeasureAsync(Task.Run(() => _workBuddyCreditsService.ReadAsync(_settings.ShowWorkBuddyCredits)));
             var codexTask = MeasureAsync(_codexStatusService.ReadAsync(_settings.EnableCodexActivityDetection, _settings.ShowCodexLimits, presence.Codex));
@@ -729,7 +846,11 @@ public partial class MainWindow : Window
             // delay the visible busy state or active-only island wake-up.
             var codexResult = await codexTask;
             var codex = codexResult.Value;
-            if (!_lifetimeCancellation.IsCancellationRequested) ApplyCodexVisualState(codex, provisional: true);
+            if (!ExternalPresentationActive && !_lifetimeCancellation.IsCancellationRequested)
+            {
+                if (ViewCreated) ApplyCodexVisualState(codex, provisional: true);
+                else if (codex.IsBusy) _renderer?.Send(new("codex", Codex: codex with { Completions = null }));
+            }
 
             var statusResult = await yoyoTask;
             var workBuddyResult = await workBuddyTask;
@@ -739,34 +860,39 @@ public partial class MainWindow : Window
             var workBuddyCredits = workBuddyCreditsResult.Value;
             _deepSeekStatus = await deepSeekTask;
             if (_lifetimeCancellation.IsCancellationRequested) return;
+            _menuBusy = (codex.IsBusy, workBuddy.IsBusy, status.IsBusy);
+            _providerRunning["doubao"] = _doubao.running;
+            _providerRunning["qwen"] = _qwen.running;
             UpdateSuppressedProviders(status.IsYoyoRunning, codex.IsRunning, workBuddy.IsRunning, _deepSeekStatus.IsRunning);
-            ApplyDeepSeekState();
-            WorkBuddyMiniDot.Fill = !workBuddy.IsRunning ? OfflineBrush : !workBuddy.DataAvailable ? ErrorBrush : workBuddy.IsBusy ? BusyBrush : OnlineBrush;
-            YoyoMiniDot.Fill = !status.IsYoyoRunning ? OfflineBrush : !status.TaskStatusAvailable ? ErrorBrush : status.IsBusy ? BusyBrush : status.LastTaskFailed ? ErrorBrush : OnlineBrush;
-            StateDot.Fill = YoyoMiniDot.Fill;
-            WorkBuddyDot.Fill = WorkBuddyMiniDot.Fill;
-            SetStatusInlines(PointsText, ("· ", _secondaryTextBrush),
-                (status.RemainingPoints is double remaining ? $"{remaining:0.##} 积分" : "积分 --", AccentBrush));
-            StateText.Text = !status.IsYoyoRunning ? "未运行" : !status.TaskStatusAvailable ? "接口不可用" : status.IsBusy ? "忙碌中" : status.LastTaskFailed ? "最近任务失败" : "空闲";
-            StateText.Foreground = YoyoMiniDot.Fill;
-            ApplyCodexVisualState(codex, provisional: false);
-            SetWorkBuddyStateText(workBuddy, workBuddyCredits);
-            _latestCombinedResult = SelectLatestResponse(status, codex, workBuddy);
+            if (ViewCreated && !ExternalPresentationActive) ApplyOrdinaryRows(status, codex, workBuddy, workBuddyCredits);
+            if (IsRenderHost)
+            {
+                // Retain only the last visible state, never the providers' event histories.
+                _latestRenderState = new(status with { Completions = null }, codex with { Completions = null },
+                    workBuddy with { Completions = null }, workBuddyCredits, _deepSeekStatus with { Completions = _deepSeekStatus.Completions?.OrderByDescending(c => c.CompletedAt).Take(1).ToArray() }, _doubao, _qwen);
+                _renderer?.Send(new("state", State: _latestRenderState));
+            }
             _codexDecisionStatus = codex;
-            _magicQuestion?.Invoke(IsProviderVisible("codex") && _settings.EnableCodexConfirmationNotifications && codex.RequiresConfirmation ? codex.ConfirmationId : null, codex.ConfirmationPrompt);
-            UpdateConfirmationNotice(workBuddy);
-            if (MagicActive) { _pendingCompletions.Clear(); _activeCompletionNotice = _activeSystemNotice = null; }
+            _plugins?.Question(IsProviderVisible("codex") && _settings.EnableCodexConfirmationNotifications && codex.RequiresConfirmation ? codex.ConfirmationId : null, codex.ConfirmationPrompt);
+            if (ExternalPresentationActive)
+            {
+                // Prompts are delivered through the plugin. Do not arm a hidden
+                // notification timer or consume the ordinary island's decision ID.
+                _pendingCompletions.Clear();
+                _activeCompletionNotice = _activeSystemNotice = _activeConfirmationNotice = null;
+                _codexDecisionNoticeId = _deepSeekConfirmationId = _workBuddyConfirmationId = null;
+            }
+            else if (ViewCreated) UpdateConfirmationNotice(workBuddy);
             var completion = DetectCompletion(status, codex, workBuddy);
-            if (completion is null && _activeConfirmationNotice is null && _activeWindowsToast is null) await UpdateCodexResetReminder(codex);
+            if (completion is null && _activeConfirmationNotice is null && _activeWindowsToast is null &&
+                !((ExternalPresentationActive || IsRenderHost) && (HasCodexDecision || workBuddy.RequiresConfirmation || _deepSeekStatus.RequiresConfirmation)))
+                await UpdateCodexResetReminder(codex);
             if (_lifetimeCancellation.IsCancellationRequested) return;
             UpdateRecentNotice();
-            _anyBusy = (IsProviderVisible("yoyo") && status.IsBusy)
-                || (IsProviderVisible("codex") && codex.IsBusy)
-                || (IsProviderVisible("workbuddy") && workBuddy.IsBusy)
-                || (IsProviderVisible("deepseek") && _deepSeekStatus.IsBusy);
-            UpdateInactivityState(status, codex, workBuddy, workBuddyCredits);
+            UpdateBusyState(status, codex, workBuddy);
+            if (ViewCreated) UpdateInactivityState(status, codex, workBuddy, workBuddyCredits);
             _refreshTimer.Interval = TimeSpan.FromSeconds(_anyBusy ? 2 : 5);
-            UpdateHeadline(status, codex, workBuddy, workBuddyCredits);
+            if (ViewCreated && !ExternalPresentationActive) UpdateHeadline(status, codex, workBuddy, workBuddyCredits);
             WriteStatusSnapshot(status, codex, workBuddy, workBuddyCredits,
                 new RefreshTimings(statusResult.ElapsedMilliseconds, codexResult.ElapsedMilliseconds,
                     workBuddyResult.ElapsedMilliseconds, workBuddyCreditsResult.ElapsedMilliseconds));
@@ -777,6 +903,7 @@ public partial class MainWindow : Window
         catch (Exception error)
         {
             if (_lifetimeCancellation.IsCancellationRequested) return;
+            if (!ViewCreated) { _renderer?.Send(new("error", Text: error.GetType().Name)); return; }
             HeadlineText.Text = "状态刷新失败";
             HeadlineText.Foreground = ErrorBrush;
             SetPlainSummary(error.GetType().Name);
@@ -797,6 +924,32 @@ public partial class MainWindow : Window
                 _ = RefreshStatusAsync();
             }
         }
+    }
+
+    private void ApplyOrdinaryRows(YoyoStatus status, CodexStatus codex, WorkBuddyStatus workBuddy, WorkBuddyCredits workBuddyCredits)
+    {
+        ApplyDeepSeekState();
+        ApplyOfficeState(_doubao, DoubaoMiniDot, DoubaoDot, DoubaoStateText);
+        ApplyOfficeState(_qwen, QwenMiniDot, QwenDot, QwenStateText);
+        WorkBuddyMiniDot.Fill = !workBuddy.IsRunning ? OfflineBrush : !workBuddy.DataAvailable ? ErrorBrush : workBuddy.IsBusy ? BusyBrush : OnlineBrush;
+        YoyoMiniDot.Fill = !status.IsYoyoRunning ? OfflineBrush : !status.TaskStatusAvailable ? ErrorBrush : status.IsBusy ? BusyBrush : status.LastTaskFailed ? ErrorBrush : OnlineBrush;
+        StateDot.Fill = YoyoMiniDot.Fill;
+        WorkBuddyDot.Fill = WorkBuddyMiniDot.Fill;
+        SetStatusInlines(PointsText, ("· ", _secondaryTextBrush),
+            (status.RemainingPoints is double remaining ? $"{remaining:0.##} 积分" : "积分 --", AccentBrush));
+        StateText.Text = !status.IsYoyoRunning ? "未运行" : !status.TaskStatusAvailable ? "接口不可用" : status.IsBusy ? "忙碌中" : status.LastTaskFailed ? "最近任务失败" : "空闲";
+        StateText.Foreground = YoyoMiniDot.Fill;
+        ApplyCodexVisualState(codex, provisional: false);
+        SetWorkBuddyStateText(workBuddy, workBuddyCredits);
+        _latestCombinedResult = SelectLatestResponse(status, codex, workBuddy);
+    }
+
+    private void UpdateBusyState(YoyoStatus status, CodexStatus codex, WorkBuddyStatus workBuddy)
+    {
+        _anyBusy = (IsProviderVisible("yoyo") && status.IsBusy)
+            || (IsProviderVisible("codex") && codex.IsBusy)
+            || (IsProviderVisible("workbuddy") && workBuddy.IsBusy)
+            || (IsProviderVisible("deepseek") && _deepSeekStatus.IsBusy) || (IsProviderVisible("qwen") && _qwen.busy);
     }
 
     private void CodexLimitsUpdated(object? sender, EventArgs e)
@@ -828,11 +981,26 @@ public partial class MainWindow : Window
         if (UsesActiveOnlyDisplay && !_notificationHoldActive) ShowIslandForFocusMode();
     }
 
+    private (bool Codex, bool WorkBuddy, bool Yoyo) _menuBusy;
     internal IReadOnlyList<ProviderMenuEntry> GetProviderMenuEntries()
     {
         var entries = new List<ProviderMenuEntry>();
         foreach (var key in ProviderOrder().Where(key => IsProviderInstalled(key) && !_suppressedProviders.Contains(key)))
         {
+            // The tray uses the last poll even if no island controls exist yet.
+            if (!ViewCreated || ExternalPresentationActive || key is "doubao" or "qwen")
+            {
+                var running = _providerRunning.GetValueOrDefault(key);
+                var busy = key switch
+                {
+                    "codex" => _menuBusy.Codex, "workbuddy" => _menuBusy.WorkBuddy,
+                    "yoyo" => _menuBusy.Yoyo, "deepseek" => _deepSeekStatus.IsBusy, "qwen" => _qwen.busy, "doubao" => _doubao.busy, _ => false
+                };
+                var dot = !running ? OfflineBrush : busy ? BusyBrush : OnlineBrush;
+                entries.Add(new(key, ProviderLabel(key), !running ? "未运行" : busy ? "忙碌中" : "空闲",
+                    BrushColor(dot), _settings.EnableAppLaunch));
+                continue;
+            }
             var (state, color, available) = key switch
             {
                 "yoyo" => (StateText.Text, BrushColor(YoyoMiniDot.Fill), CanLaunchYoyo()),
@@ -874,8 +1042,8 @@ public partial class MainWindow : Window
         if (_activeWindowsToast is not null && _activeConfirmationNotice is null) { _readyClockTimer.Stop(); SetSystemToastHeader(); return; }
         _readyClockTimer.Stop();
         var points = yoyo.RemainingPoints is double value ? $"{value:0.##} 积分" : "积分 --";
-        var busyByProvider = new Dictionary<string, bool> { ["yoyo"] = yoyo.IsBusy, ["codex"] = codex.IsBusy, ["workbuddy"] = workBuddy.IsBusy, ["deepseek"] = _deepSeekStatus.IsBusy };
-        var runningByProvider = new Dictionary<string, bool> { ["yoyo"] = yoyo.IsYoyoRunning, ["codex"] = codex.IsRunning, ["workbuddy"] = workBuddy.IsRunning, ["deepseek"] = _deepSeekStatus.IsRunning };
+        var busyByProvider = new Dictionary<string, bool> { ["yoyo"] = yoyo.IsBusy, ["codex"] = codex.IsBusy, ["workbuddy"] = workBuddy.IsBusy, ["deepseek"] = _deepSeekStatus.IsBusy, ["doubao"] = _doubao.busy, ["qwen"] = _qwen.busy };
+        var runningByProvider = new Dictionary<string, bool> { ["yoyo"] = yoyo.IsYoyoRunning, ["codex"] = codex.IsRunning, ["workbuddy"] = workBuddy.IsRunning, ["deepseek"] = _deepSeekStatus.IsRunning, ["doubao"] = _doubao.running, ["qwen"] = _qwen.running };
         var now = DateTimeOffset.UtcNow;
         foreach (var pair in busyByProvider.Where(pair => pair.Value)) _headlineBusySeenAt[pair.Key] = now;
         var busyProviders = VisibleProviderOrder().Where(provider =>
@@ -890,6 +1058,7 @@ public partial class MainWindow : Window
         else if (codex.RequiresConfirmation && IsProviderVisible("codex")) { HeadlineText.Text = "Codex 待回答"; HeadlineText.Foreground = BusyBrush; SetPlainSummary("请打开 Codex 回答问题", BusyBrush); }
         else if (IsProviderVisible("workbuddy") && workBuddy.RequiresConfirmation) { HeadlineText.Text = "WorkBuddy 待确认"; HeadlineText.Foreground = BusyBrush; SetPlainSummary(workBuddy.Summary, BusyBrush); }
         else if (IsProviderVisible("deepseek") && _deepSeekStatus.RequiresConfirmation) { HeadlineText.Text = "DeepSeek 待确认"; HeadlineText.Foreground = BusyBrush; SetPlainSummary("请打开 Harness 完成决策", BusyBrush); }
+        else if (busyProviders.Count == 1 && busyProviders[0] is "qwen" or "doubao") { HeadlineText.Text = ProviderLabel(busyProviders[0]) + " 执行中"; HeadlineText.Foreground = BusyBrush; SetPlainSummary("正在处理任务"); }
         else if (busyProviders.Count == 1 && busyProviders[0] == "deepseek") { HeadlineText.Text = "DeepSeek 执行中"; HeadlineText.Foreground = BusyBrush; SetPlainSummary("正在处理任务"); }
         else if (busyProviders.Count > 1) { HeadlineText.Text = $"{busyProviders.Count} 个助手执行中"; HeadlineText.Foreground = BusyBrush; SetPlainSummary(string.Join("  |  ", busyProviders.Select(provider => BusyMetric(provider, yoyo, codex, workBuddyCredits))), scrollOverflow: true); }
         else if (busyProviders.Count == 1 && busyProviders[0] == "yoyo") { HeadlineText.Text = "YOYO 执行中"; HeadlineText.Foreground = BusyBrush; SetPlainSummary(AppendMetric(yoyo.RecentResult, _settings.ShowYoyoCredits ? points : null)); }
@@ -901,7 +1070,7 @@ public partial class MainWindow : Window
         else if (IsProviderVisible("yoyo") && yoyo.LastTaskFailed) { HeadlineText.Text = "1 项需要处理"; HeadlineText.Foreground = ErrorBrush; SetPlainSummary(yoyo.RecentResult); }
         else
         {
-            if (_settings.ShowClockWhenReady && !MagicActive)
+            if (_settings.ShowClockWhenReady && !ExternalPresentationActive)
             {
                 UpdateReadyClockText();
                 _readyClockTimer.Start();
@@ -1056,7 +1225,7 @@ public partial class MainWindow : Window
                 && item.Event.CompletedAt >= DateTimeOffset.UtcNow.AddMinutes(-30) && item.Event.CompletedAt <= DateTimeOffset.UtcNow.AddMinutes(2))
             {
                 if (_pendingCompletions.Count >= 64) _pendingCompletions.Dequeue();
-                if (MagicActive) _magicNotice?.Invoke(item.Provider,"任务已完成",item.Event.Response,id);
+                if (ExternalPresentationActive) _plugins?.Notice(new(item.Provider,"任务已完成",item.Event.Response,id));
                 else _pendingCompletions.Enqueue(new(item.Provider, item.Event.Response, item.Event.CompletedAt));
             }
         }
@@ -1069,6 +1238,8 @@ public partial class MainWindow : Window
 
     private void ShowCompletionNotice(CompletionNotice notice)
     {
+        if (ExternalPresentationActive) return;
+        if (IsRenderHost) { _renderer?.Send(new("completion", Text: notice.Response, Provider: notice.Provider)); return; }
         _activeCompletionNotice = $"{notice.Provider} 完成了任务 · {notice.Response}";
         _activeSystemNotice = null;
         HighlightProvider(notice.Provider);
@@ -1083,7 +1254,7 @@ public partial class MainWindow : Window
 
     private async Task UpdateCodexResetReminder(CodexStatus codex)
     {
-        var tracker = await _codexResetReminders;
+        var tracker = await _codexResetReminders.Value;
         if (!IsProviderVisible("codex") || !_settings.EnableCodexResetReminder || _activeCompletionNotice is not null || _activeSystemNotice is not null
             || _activeConfirmationNotice is not null || _activeWindowsToast is not null || _lifetimeCancellation.IsCancellationRequested) return;
         var now = DateTimeOffset.Now;
@@ -1097,7 +1268,7 @@ public partial class MainWindow : Window
 
     private void TryStartYoyoCheckin()
     {
-        if (!_settings.EnableYoyoAutoCheckin || !IsLoaded || _lifetimeCancellation.IsCancellationRequested) return;
+        if (!_settings.EnableYoyoAutoCheckin || (!IsLoaded && !_deferredWindow) || _lifetimeCancellation.IsCancellationRequested) return;
         var schedule = _yoyoCheckinSchedule;
         if (!schedule.TryStart(DateTimeOffset.Now)) return;
         _checkinCancellation?.Dispose();
@@ -1138,14 +1309,15 @@ public partial class MainWindow : Window
         if (cancellationToken.IsCancellationRequested || _lifetimeCancellation.IsCancellationRequested
             || !ReferenceEquals(schedule, _yoyoCheckinSchedule)) return;
         schedule.Complete(DateTimeOffset.Now, result.Success);
-        if (!result.ShouldNotify || !_settings.EnableYoyoAutoCheckin || !IsLoaded) return;
+        if (!result.ShouldNotify || !_settings.EnableYoyoAutoCheckin || (!IsLoaded && !_deferredWindow)) return;
         ShowSystemNotice("YOYO Claw", result.Message);
         if (result.Success) _ = RefreshStatusAsync();
     }
 
     private void ShowSystemNotice(string provider, string message)
     {
-        if (MagicActive) { _magicNotice?.Invoke(provider,"",message,Guid.NewGuid().ToString()); return; }
+        if (ExternalPresentationActive) { _plugins?.Notice(new(provider,"",message,Guid.NewGuid().ToString())); return; }
+        if (IsRenderHost) { _renderer?.Send(new("system", Text: message, Provider: provider)); return; }
         _activeSystemNotice = message;
         HighlightProvider(provider);
         UpdateRecentNotice();
@@ -1167,6 +1339,7 @@ public partial class MainWindow : Window
     private void ClearProviderHighlight()
     {
         _highlightedProvider = null;
+        if (!ViewCreated) return;
         YoyoRowButton.IsChecked = CodexRowButton.IsChecked = WorkBuddyRowButton.IsChecked = DeepSeekRowButton.IsChecked = false;
     }
 
@@ -1254,6 +1427,7 @@ public partial class MainWindow : Window
 
     private void UpdateDisplayMode()
     {
+        if (ExternalPresentationActive || !ViewCreated) return;
         if (_activeWindowsToast is not null) { ShowIslandForFocusMode(); return; }
         if (_trayWakeActive)
         {
@@ -1289,6 +1463,7 @@ public partial class MainWindow : Window
 
     private void UpdateInactivityState(YoyoStatus yoyo, CodexStatus codex, WorkBuddyStatus workBuddy, WorkBuddyCredits credits)
     {
+        if (!_settings.EnableUnchangedAutoHide) { _inactivityHidden = false; return; }
         var fingerprint = string.Join('|',
             yoyo.IsYoyoRunning, yoyo.TaskStatusAvailable, yoyo.IsBusy, yoyo.LastTaskFailed, yoyo.RemainingPoints, yoyo.RecentResult,
             codex.IsRunning, codex.IsBusy, codex.FiveHourRemainingPercent, codex.WeeklyRemainingPercent, codex.RecentResponse,
@@ -1309,11 +1484,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!_settings.EnableUnchangedAutoHide)
-        {
-            _inactivityHidden = false;
-            return;
-        }
         if (now - _lastStateChangeAt >= TimeSpan.FromMinutes(_settings.UnchangedAutoHideMinutes))
             _inactivityHidden = true;
     }
@@ -1322,7 +1492,7 @@ public partial class MainWindow : Window
 
     private void UpdateFullscreenOverride()
     {
-        if (MagicActive) return;
+        if (ExternalPresentationActive) return;
         var active = _settings.EnableFullscreenActiveOnly
             && IsLoaded
             && NativeWindow.IsForegroundWindowFullscreen(new WindowInteropHelper(this).Handle);
@@ -1333,8 +1503,7 @@ public partial class MainWindow : Window
 
     private void EnsureTaskbarZOrder()
     {
-        CheckMagicMode();
-        if (MagicActive) return;
+        if (ExternalPresentationActive || _renderOffscreen) return;
         if (!IsLoaded) return;
         var visible = Island.Visibility == Visibility.Visible && !_focusModeHidden && !_reverseHoverHidden;
         var overlapsTaskbar = visible && NativeWindow.IntersectsTaskbar(GetIslandScreenPixelBounds());
@@ -1353,6 +1522,28 @@ public partial class MainWindow : Window
         }
     }
 
+    // Fade the composed island and shadow as one layer. Animating the border
+    // itself invalidates the shadow's bound properties on every frame.
+    private void FadePresentation(double from, bool show, int generation)
+    {
+        var surface = (UIElement)Content;
+        var fade = new DoubleAnimation(from, show ? 1 : 0, TimeSpan.FromMilliseconds(120))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        fade.Completed += (_, _) =>
+        {
+            if (generation != _focusAnimationVersion) return;
+            if (!show && _focusModeHidden)
+            {
+                Island.Visibility = Visibility.Hidden;
+                ParkHostedWindow();
+            }
+            surface.BeginAnimation(OpacityProperty, null);
+        };
+        surface.BeginAnimation(OpacityProperty, fade, HandoffBehavior.SnapshotAndReplace);
+    }
+
     private void HideIslandForFocusMode(bool animate = false)
     {
         if (_focusModeHidden) return;
@@ -1363,6 +1554,7 @@ public partial class MainWindow : Window
         _reverseFadeVersion++;
         var animationVersion = ++_focusAnimationVersion;
         _focusModeHidden = true;
+        if (!animate) ((UIElement)Content).BeginAnimation(OpacityProperty, null);
         Island.BeginAnimation(OpacityProperty, null);
         Island.Opacity = _settings.Opacity;
         IslandVisibilityScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
@@ -1373,6 +1565,12 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (ExternalPresentationActive)
+        {
+            FadePresentation(((UIElement)Content).Opacity, false, animationVersion);
+            return;
+        }
+        ((UIElement)Content).BeginAnimation(OpacityProperty, null);
         var squeeze = new DoubleAnimation(1, .02, TimeSpan.FromMilliseconds(220))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
@@ -1395,16 +1593,25 @@ public partial class MainWindow : Window
 
     private void ShowIslandForFocusMode(bool animate = false)
     {
-        if (MagicActive) return;
+        if (ExternalPresentationActive) return;
         if (!_focusModeHidden) return;
         _focusModeHidden = false;
+        var surface = (UIElement)Content;
+        var from = Island.Visibility == Visibility.Visible ? surface.Opacity : 0;
+        surface.BeginAnimation(OpacityProperty, null);
         var animationVersion = ++_focusAnimationVersion;
         if (!_reverseHoverHidden)
         {
             Island.Visibility = Visibility.Visible;
             Island.BeginAnimation(OpacityProperty, null);
             IslandVisibilityScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-            if (animate)
+            if (_animateHandback)
+            {
+                IslandVisibilityScale.ScaleX = 1;
+                Island.Opacity = _settings.Opacity;
+                FadePresentation(from, true, animationVersion);
+            }
+            else if (animate)
             {
                 Island.Opacity = 0;
                 IslandVisibilityScale.ScaleX = .02;
@@ -1715,7 +1922,7 @@ public partial class MainWindow : Window
 
     private void ExpandIsland(bool force = false)
     {
-        if (MagicActive) return;
+        if (ExternalPresentationActive) return;
         if ((!force && !CanPointerExpand(NativeWindow.IsAltPressed())) || _expanded || _dragging || _holdArmed) return;
         if (_islandAnimationInProgress)
         {
@@ -1745,22 +1952,19 @@ public partial class MainWindow : Window
         var targetWidth = ExpandedIslandWidth;
         ExpandHostForIsland(targetWidth);
         var constrainToScreen = !_settings.AllowExpandedBeyondScreen;
-        IEasingFunction easing = constrainToScreen
-            ? new CubicEase { EasingMode = EasingMode.EaseOut }
-            : _settings.EnableSpringAnimation
-            ? new BackEase { Amplitude = .28, EasingMode = EasingMode.EaseOut }
-            : new CubicEase { EasingMode = EasingMode.EaseOut };
+        IEasingFunction easing = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var duration = TimeSpan.FromMilliseconds(260);
         if (constrainToScreen)
         {
             var targetLeft = GetConstrainedExpansionLeft(targetWidth);
             if (Math.Abs(targetLeft - Left) > .1)
             {
                 _horizontalExpansionCompensated = true;
-                BeginAnimation(LeftProperty, new DoubleAnimation(Left, targetLeft, TimeSpan.FromMilliseconds(260)) { EasingFunction = easing }, HandoffBehavior.SnapshotAndReplace);
+                BeginAnimation(LeftProperty, new DoubleAnimation(Left, targetLeft, duration) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } }, HandoffBehavior.SnapshotAndReplace);
             }
         }
-        Island.BeginAnimation(WidthProperty, new DoubleAnimation(Island.ActualWidth, targetWidth, TimeSpan.FromMilliseconds(260)) { EasingFunction = easing });
-        var height = new DoubleAnimation(Island.ActualHeight, GetExpandedHeight(), TimeSpan.FromMilliseconds(260)) { EasingFunction = easing };
+        Island.BeginAnimation(WidthProperty, new DoubleAnimation(Island.ActualWidth, targetWidth, duration) { EasingFunction = _horizontalExpansionCompensated ? new CubicEase { EasingMode = EasingMode.EaseOut } : easing });
+        var height = new DoubleAnimation(Island.ActualHeight, GetExpandedHeight(), duration) { EasingFunction = easing };
         height.Completed += (_, _) =>
         {
             if (animationVersion != _islandAnimationVersion || !_expanded) return;
@@ -1792,6 +1996,7 @@ public partial class MainWindow : Window
 
     private double GetConstrainedExpansionLeft(double targetWidth)
     {
+        if (_renderOffscreen) return Left;
         var bounds = GetIslandScreenPixelBounds();
         var monitor = NativeWindow.GetMonitorBounds(new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2));
         var expansionPixels = Math.Abs(DipsToDevicePixels(new Vector(Math.Max(0, targetWidth - Island.ActualWidth), 0)).X);
@@ -1843,16 +2048,13 @@ public partial class MainWindow : Window
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
         });
-        IEasingFunction easing = _horizontalExpansionCompensated
-            ? new CubicEase { EasingMode = EasingMode.EaseInOut }
-            : _settings.EnableSpringAnimation
-            ? new BackEase { Amplitude = .12, EasingMode = EasingMode.EaseInOut }
-            : new CubicEase { EasingMode = EasingMode.EaseInOut };
+        IEasingFunction easing = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        var duration = TimeSpan.FromMilliseconds(260);
         var collapsedLeft = CollapsedLeftForCurrentHost();
         if (Math.Abs(Left - collapsedLeft) > .1)
-            BeginAnimation(LeftProperty, new DoubleAnimation(Left, collapsedLeft, TimeSpan.FromMilliseconds(260)) { EasingFunction = easing }, HandoffBehavior.SnapshotAndReplace);
-        var width = new DoubleAnimation(Island.ActualWidth, _settings.IslandWidth, TimeSpan.FromMilliseconds(260)) { EasingFunction = easing };
-        var height = new DoubleAnimation(Island.ActualHeight, CollapsedHeight, TimeSpan.FromMilliseconds(260)) { EasingFunction = easing };
+            BeginAnimation(LeftProperty, new DoubleAnimation(Left, collapsedLeft, duration) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut } }, HandoffBehavior.SnapshotAndReplace);
+        var width = new DoubleAnimation(Island.ActualWidth, _settings.IslandWidth, duration) { EasingFunction = _horizontalExpansionCompensated ? new CubicEase { EasingMode = EasingMode.EaseInOut } : easing };
+        var height = new DoubleAnimation(Island.ActualHeight, CollapsedHeight, duration) { EasingFunction = easing };
         height.Completed += (_, _) =>
         {
             if (animationVersion != _islandAnimationVersion || _expanded) return;
@@ -1867,6 +2069,7 @@ public partial class MainWindow : Window
             _horizontalExpansionCompensated = false;
             ExpandedPanel.Visibility = Visibility.Collapsed;
             _islandAnimationInProgress = false;
+            if (ExternalPresentationActive) return;
             ScheduleSummaryMarquee();
             if ((_inactivityHidden || (UsesActiveOnlyDisplay && !_anyBusy)) && _activeCompletionNotice is null && _activeConfirmationNotice is null && _activeSystemNotice is null) HideIslandForFocusMode();
             else if (!_manualCollapseUntilPointerExit && IsCursorNearIsland() && CanPointerExpand(NativeWindow.IsAltPressed())) _enterTimer.Start();
@@ -1936,11 +2139,13 @@ public partial class MainWindow : Window
         _expandUp = expandUp;
         ApplyExpandedContentOrder();
         Island.UpdateLayout();
-        Dispatcher.BeginInvoke(() => Opacity = 1, DispatcherPriority.Render);
+        if (_renderOutput == null || _renderLoaded.Task.IsCompleted)
+            Dispatcher.BeginInvoke(() => Opacity = 1, DispatcherPriority.Render);
     }
 
     private void ClampCollapsedPosition()
     {
+        if (_renderOffscreen) return;
         var bounds = GetIslandScreenPixelBounds();
         var monitorBounds = NativeWindow.GetMonitorBounds(new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2));
         var correctionX = bounds.Left < monitorBounds.Left ? monitorBounds.Left - bounds.Left : bounds.Right > monitorBounds.Right ? monitorBounds.Right - bounds.Right : 0;
@@ -2010,9 +2215,27 @@ public partial class MainWindow : Window
         catch { return false; }
     }
 
+    private void OpenDoubao_Click(object sender, RoutedEventArgs e) { OpenProviderFromMenu("doubao"); e.Handled = true; }
+    private void OpenQwen_Click(object sender, RoutedEventArgs e) { OpenProviderFromMenu("qwen"); e.Handled = true; }
+
+    private bool OpenOffice(string process, string? path)
+    {
+        if (ActivateProcess(process)) return true;
+        if (path == null || !string.Equals(System.IO.Path.GetFileName(path), process + ".exe", StringComparison.OrdinalIgnoreCase)) return false;
+        try { return Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }) != null; }
+        catch { return false; }
+    }
+
+    private static void ApplyOfficeState(OfficeAssistantStatus status, System.Windows.Shapes.Ellipse mini,
+        System.Windows.Shapes.Ellipse dot, TextBlock text)
+    {
+        mini.Fill = dot.Fill = text.Foreground = !status.running ? OfflineBrush : status.busy ? BusyBrush : OnlineBrush;
+        text.Text = !status.running ? "未运行" : status.busy ? "生成中" : status.foreground ? "前台" : "在线";
+    }
+
     private bool OpenWorkBuddy()
     {
-        if (ActivateProcess("WorkBuddy")) return true;
+        if (ActivateProcess("WorkBuddy-app") || ActivateProcess("WorkBuddy")) return true;
         var executable = ApplicationLocator.FindWorkBuddyExecutable(_settings.WorkBuddyExecutablePath);
         if (executable is null) return false;
         try { return Process.Start(new ProcessStartInfo(executable) { UseShellExecute = true }) is not null; }
@@ -2022,7 +2245,7 @@ public partial class MainWindow : Window
     private void CaptureExecutablePaths()
     {
         var now = DateTimeOffset.UtcNow;
-        if (now - _lastPathCapture < TimeSpan.FromMinutes(1)) return;
+        if (now - _lastPathCapture < TimeSpan.FromSeconds(15)) return;
         _lastPathCapture = now;
         RefreshProviderInstallations();
     }
@@ -2034,6 +2257,8 @@ public partial class MainWindow : Window
             "codex" => _settings.CodexExecutablePath,
             "workbuddy" => _settings.WorkBuddyExecutablePath,
             "deepseek" => _settings.DeepSeekExecutablePath,
+            "doubao" => _settings.DoubaoExecutablePath,
+            "qwen" => _settings.QwenExecutablePath,
             _ => null
         })).ToArray();
 
@@ -2047,9 +2272,11 @@ public partial class MainWindow : Window
             case "codex": _settings.CodexExecutablePath = fullPath; break;
             case "workbuddy": _settings.WorkBuddyExecutablePath = fullPath; break;
             case "deepseek": _settings.DeepSeekExecutablePath = fullPath; break;
+            case "doubao": _settings.DoubaoExecutablePath = fullPath; break;
+            case "qwen": _settings.QwenExecutablePath = fullPath; break;
             default: return false;
         }
-        AppSettings.Save(_settings);
+        PersistSettingsAsync();
         RefreshProviderInstallations(forceNotification: true);
         _ = RefreshStatusAsync();
         return true;
@@ -2062,33 +2289,79 @@ public partial class MainWindow : Window
         _ = RefreshStatusAsync();
     }
 
-    private void RefreshProviderInstallations(bool forceNotification = false)
+    private bool _providerDiscoveryRunning, _providerDiscoveryAgain;
+    private DateTimeOffset _lastFullProviderDiscovery = DateTimeOffset.MinValue;
+    private void RefreshProviderInstallations(bool forceNotification = false) => _ = RefreshProviderInstallationsAsync(forceNotification);
+    private async Task RefreshProviderInstallationsAsync(bool forceNotification)
     {
-        var yoyo = ApplicationLocator.FindYoyoExecutable(_settings.YoyoExecutablePath);
-        var codex = ApplicationLocator.FindCodexDesktopExecutable(_settings.CodexExecutablePath, IsCodexProcess);
-        var workBuddy = ApplicationLocator.FindWorkBuddyExecutable(_settings.WorkBuddyExecutablePath);
-        var deepSeek = ApplicationLocator.FindDeepSeekExecutable(_settings.DeepSeekExecutablePath);
-        var changed = false;
-        if (yoyo is not null && !string.Equals(_settings.YoyoExecutablePath, yoyo, StringComparison.OrdinalIgnoreCase)) { _settings.YoyoExecutablePath = yoyo; changed = true; }
-        if (codex is not null && !string.Equals(_settings.CodexExecutablePath, codex, StringComparison.OrdinalIgnoreCase)) { _settings.CodexExecutablePath = codex; changed = true; }
-        if (workBuddy is not null && !string.Equals(_settings.WorkBuddyExecutablePath, workBuddy, StringComparison.OrdinalIgnoreCase)) { _settings.WorkBuddyExecutablePath = workBuddy; changed = true; }
-        if (deepSeek is not null && !string.Equals(_settings.DeepSeekExecutablePath, deepSeek, StringComparison.OrdinalIgnoreCase)) { _settings.DeepSeekExecutablePath = deepSeek; changed = true; }
-        var deepSeekInstalled = deepSeek is not null;
-        var yoyoInstalled = yoyo is not null;
-        var codexInstalled = codex is not null || ApplicationLocator.IsCodexDesktopInstalled(_settings.CodexExecutablePath, IsCodexProcess);
-        var workBuddyInstalled = workBuddy is not null;
-        var availabilityChanged = yoyoInstalled != _yoyoInstalled || codexInstalled != _codexInstalled || workBuddyInstalled != _workBuddyInstalled || deepSeekInstalled != _deepSeekInstalled;
-        _yoyoInstalled = yoyoInstalled;
-        _codexInstalled = codexInstalled;
-        _workBuddyInstalled = workBuddyInstalled;
-        _deepSeekInstalled = deepSeekInstalled;
-        if (changed) AppSettings.Save(_settings);
-        if (availabilityChanged)
+        if (_providerDiscoveryRunning) { _providerDiscoveryAgain |= forceNotification; return; }
+        _providerDiscoveryRunning = true;
+        try
         {
-            ApplyProviderVisibility();
-            if (_expanded) Island.BeginAnimation(System.Windows.Controls.Border.HeightProperty, new DoubleAnimation(GetExpandedHeight(),TimeSpan.FromMilliseconds(220)));
+            do
+            {
+                forceNotification |= _providerDiscoveryAgain;
+                _providerDiscoveryAgain = false;
+                var fullScan = forceNotification || DateTimeOffset.UtcNow - _lastFullProviderDiscovery >= TimeSpan.FromMinutes(1);
+                if (fullScan) _lastFullProviderDiscovery = DateTimeOffset.UtcNow;
+                var known = (_yoyoInstalled, _codexInstalled, _workBuddyInstalled, _deepSeekInstalled);
+                var paths = (_settings.YoyoExecutablePath, _settings.CodexExecutablePath, _settings.WorkBuddyExecutablePath, _settings.DeepSeekExecutablePath, _settings.DoubaoExecutablePath, _settings.QwenExecutablePath);
+                var found = await Task.Run(() =>
+                {
+                    if (!fullScan)
+                    {
+                        // Between full discoveries only validate remembered files.
+                        // Removed applications disappear without rescanning registry trees.
+                        var cachedYoyo = known._yoyoInstalled && ApplicationLocator.IsExpectedProviderExecutable("yoyo", paths.YoyoExecutablePath) ? paths.YoyoExecutablePath : null;
+                        var cachedCodex = known._codexInstalled && ApplicationLocator.IsExpectedProviderExecutable("codex", paths.CodexExecutablePath) ? paths.CodexExecutablePath : null;
+                        var cachedWorkBuddy = known._workBuddyInstalled && ApplicationLocator.IsExpectedProviderExecutable("workbuddy", paths.WorkBuddyExecutablePath) ? paths.WorkBuddyExecutablePath : null;
+                        var cachedDeepSeek = known._deepSeekInstalled && ApplicationLocator.IsExpectedProviderExecutable("deepseek", paths.DeepSeekExecutablePath) ? paths.DeepSeekExecutablePath : null;
+                        var db = ApplicationLocator.IsExpectedProviderExecutable("doubao", paths.DoubaoExecutablePath) ? paths.DoubaoExecutablePath : null;
+                        var qw = ApplicationLocator.IsExpectedProviderExecutable("qwen", paths.QwenExecutablePath) ? paths.QwenExecutablePath : null;
+                        return (Doubao:db, Qwen:qw, Yoyo:cachedYoyo, Codex:cachedCodex, WorkBuddy:cachedWorkBuddy, DeepSeek:cachedDeepSeek,
+                            CodexInstalled:cachedCodex != null || (known._codexInstalled && paths.CodexExecutablePath == null));
+                    }
+                    var yoyoPath = ApplicationLocator.FindYoyoExecutable(paths.YoyoExecutablePath);
+                    var codexPath = ApplicationLocator.FindCodexDesktopExecutable(paths.CodexExecutablePath, IsCodexProcess);
+                    var workBuddyPath = ApplicationLocator.FindWorkBuddyExecutable(paths.WorkBuddyExecutablePath);
+                    var deepSeekPath = ApplicationLocator.FindDeepSeekExecutable(paths.DeepSeekExecutablePath);
+                    return (Doubao:ApplicationLocator.FindDoubaoExecutable(paths.DoubaoExecutablePath), Qwen:ApplicationLocator.FindQwenExecutable(paths.QwenExecutablePath), Yoyo:yoyoPath, Codex:codexPath, WorkBuddy:workBuddyPath, DeepSeek:deepSeekPath,
+                        CodexInstalled:codexPath != null || ApplicationLocator.IsCodexDesktopInstalled(paths.CodexExecutablePath, IsCodexProcess));
+                });
+                if (_lifetimeCancellation.IsCancellationRequested) return;
+                if (paths != (_settings.YoyoExecutablePath, _settings.CodexExecutablePath, _settings.WorkBuddyExecutablePath, _settings.DeepSeekExecutablePath, _settings.DoubaoExecutablePath, _settings.QwenExecutablePath)) { _providerDiscoveryAgain = true; continue; }
+                var yoyo = found.Yoyo; var codex = found.Codex; var workBuddy = found.WorkBuddy; var deepSeek = found.DeepSeek; var doubao = found.Doubao; var qwen = found.Qwen;
+                var changed = false;
+                if (yoyo is not null && !string.Equals(_settings.YoyoExecutablePath, yoyo, StringComparison.OrdinalIgnoreCase)) { _settings.YoyoExecutablePath = yoyo; changed = true; }
+                if (codex is not null && !string.Equals(_settings.CodexExecutablePath, codex, StringComparison.OrdinalIgnoreCase)) { _settings.CodexExecutablePath = codex; changed = true; }
+                if (workBuddy is not null && !string.Equals(_settings.WorkBuddyExecutablePath, workBuddy, StringComparison.OrdinalIgnoreCase)) { _settings.WorkBuddyExecutablePath = workBuddy; changed = true; }
+                if (deepSeek is not null && !string.Equals(_settings.DeepSeekExecutablePath, deepSeek, StringComparison.OrdinalIgnoreCase)) { _settings.DeepSeekExecutablePath = deepSeek; changed = true; }
+                if (doubao is not null && !string.Equals(_settings.DoubaoExecutablePath, doubao, StringComparison.OrdinalIgnoreCase)) { _settings.DoubaoExecutablePath = doubao; changed = true; }
+                if (qwen is not null && !string.Equals(_settings.QwenExecutablePath, qwen, StringComparison.OrdinalIgnoreCase)) { _settings.QwenExecutablePath = qwen; changed = true; }
+                var deepSeekInstalled = deepSeek is not null;
+                var yoyoInstalled = yoyo is not null;
+                var codexInstalled = found.CodexInstalled;
+                var workBuddyInstalled = workBuddy is not null;
+                var availabilityChanged = yoyoInstalled != _yoyoInstalled || codexInstalled != _codexInstalled || workBuddyInstalled != _workBuddyInstalled || deepSeekInstalled != _deepSeekInstalled
+                    || _doubaoInstalled != (doubao != null) || _qwenInstalled != (qwen != null);
+                _doubaoInstalled = doubao != null;
+                _qwenInstalled = qwen != null;
+                _yoyoInstalled = yoyoInstalled;
+                _codexInstalled = codexInstalled;
+                _workBuddyInstalled = workBuddyInstalled;
+                _deepSeekInstalled = deepSeekInstalled;
+                if (changed) PersistSettingsAsync();
+                if (availabilityChanged || changed) SendRenderSettings();
+                if (availabilityChanged)
+                {
+                    ApplyProviderVisibility();
+                    if (_expanded) Island.BeginAnimation(System.Windows.Controls.Border.HeightProperty, new DoubleAnimation(GetExpandedHeight(),TimeSpan.FromMilliseconds(220)));
+                }
+                if (availabilityChanged || forceNotification) ProviderAvailabilityChanged?.Invoke(this, EventArgs.Empty);
+            } while (_providerDiscoveryAgain && !_lifetimeCancellation.IsCancellationRequested);
         }
-        if (availabilityChanged || forceNotification) ProviderAvailabilityChanged?.Invoke(this, EventArgs.Empty);
+        catch (Exception error) { System.Diagnostics.Trace.WriteLine("Provider discovery: " + error.GetBaseException().Message); }
+        finally { _providerDiscoveryRunning = false; }
     }
 
     private string CodexSummary(CodexStatus status)
@@ -2152,7 +2425,7 @@ public partial class MainWindow : Window
 
     private void ScheduleSummaryMarquee()
     {
-        if (MagicActive) { StopSummaryMarquee(); return; }
+        if (ExternalPresentationActive) { StopSummaryMarquee(); return; }
         if (_summaryMarqueeUpdatePending || _lifetimeCancellation.IsCancellationRequested) return;
         _summaryMarqueeUpdatePending = true;
         Dispatcher.BeginInvoke(() => { _summaryMarqueeUpdatePending = false; if (!_lifetimeCancellation.IsCancellationRequested) UpdateSummaryMarquee(); }, DispatcherPriority.Loaded);
@@ -2160,7 +2433,7 @@ public partial class MainWindow : Window
 
     private void UpdateSummaryMarquee()
     {
-        if (MagicActive) { StopSummaryMarquee(); return; }
+        if (ExternalPresentationActive) { StopSummaryMarquee(); return; }
         if ((!_isBalanceSummary && !_plainSummaryScroll) || _expanded || _focusModeHidden || _reverseHoverHidden || SummaryViewport.ActualWidth <= 0)
         { StopSummaryMarquee(); return; }
         SummaryText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -2199,6 +2472,7 @@ public partial class MainWindow : Window
 
     private void StopSummaryMarquee()
     {
+        if (!ViewCreated) return;
         _summaryMarqueeKey = null;
         _summaryMarqueeClock = null;
         SummaryPrimaryTranslate.BeginAnimation(TranslateTransform.XProperty, null);
@@ -2219,16 +2493,20 @@ public partial class MainWindow : Window
         YoyoRowButton.Cursor = cursor;
         CodexRowButton.Cursor = cursor;
         WorkBuddyRowButton.Cursor = cursor;
+        DeepSeekIndicatorButton.Cursor = DoubaoIndicatorButton.Cursor = QwenIndicatorButton.Cursor = cursor;
         DeepSeekRowButton.Cursor = cursor;
+        DoubaoRowButton.Cursor = cursor;
+        QwenRowButton.Cursor = cursor;
     }
 
     private void SystemThemeChanged(object sender, UserPreferenceChangedEventArgs e)
     {
-        if (_settings.ThemeMode == "system") Dispatcher.BeginInvoke(ApplyTheme);
+        if (_settings.ThemeMode == "system") Dispatcher.BeginInvoke(() => { ApplyTheme(); _nativeSettings?.Refresh(); });
     }
 
     private void ApplyTheme()
     {
+        if (!ViewCreated) return;
         var light = IsLightTheme;
         if (_appliedLightTheme == light) return;
         _appliedLightTheme = light;
@@ -2248,6 +2526,8 @@ public partial class MainWindow : Window
         CodexLabel.Foreground = primary;
         WorkBuddyLabel.Foreground = primary;
         DeepSeekLabel.Foreground = primary;
+        DoubaoLabel.Foreground = primary;
+        QwenLabel.Foreground = primary;
         RecentResultText.Foreground = Brush(light ? "#59657A" : "#B9C2D4");
         RecentBorder.Background = Brush(light ? "#CCEAF0F7" : "#B8182033");
         _islandMenu.Background = Brush(light ? "#F7FFFFFF" : "#F00E131D");
@@ -2277,6 +2557,7 @@ public partial class MainWindow : Window
             _ = _statusSnapshots.Submit(new
             {
                 updatedAt = DateTimeOffset.Now,
+                doubao = _settings.ShowDoubao ? _doubao : null, qwen = _settings.ShowQwen ? _qwen : null,
                 deepSeek = new { _deepSeekStatus.IsRunning, _deepSeekStatus.Available, _deepSeekStatus.State, _deepSeekStatus.Error },
                 yoyo = new { running = yoyo.IsYoyoRunning, available = yoyo.TaskStatusAvailable, busy = yoyo.IsBusy, points = yoyo.RemainingPoints, totalPoints = yoyo.TotalPoints, result = yoyo.RecentResult, recentResponseAt = yoyo.RecentUpdatedAt, readMilliseconds = timings.YoyoReadMilliseconds },
                 codex = new
@@ -2305,19 +2586,7 @@ public partial class MainWindow : Window
     }
 
     private void OpenHome()
-    {
-        if (_settingsWindow is { IsLoaded: true })
-        {
-            if (_settingsWindow.WindowState == WindowState.Minimized)
-                _settingsWindow.WindowState = WindowState.Normal;
-            if (!_settingsWindow.IsVisible) _settingsWindow.Show();
-            _settingsWindow.Activate();
-            return;
-        }
-        _settingsWindow = new SettingsWindow(this) { Owner = this };
-        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
-        _settingsWindow.Show(); _settingsWindow.Activate();
-    }
+        => OpenSettingsInterface();
 
     private static SolidColorBrush Brush(string color) => (SolidColorBrush)new BrushConverter().ConvertFromString(color)!;
     private sealed record CompletionNotice(string Provider, string Response, DateTimeOffset CompletedAt);
@@ -2341,6 +2610,8 @@ public partial class MainWindow : Window
             case "yoyo": OpenProviderAndAcknowledge("YOYO Claw", OpenYoyo); break;
             case "codex": OpenProviderAndAcknowledge("Codex", OpenCodex); break;
             case "workbuddy": OpenProviderAndAcknowledge("WorkBuddy", OpenWorkBuddy); break;
+            case "doubao": OpenProviderAndAcknowledge("豆包工作", () => OpenOffice("DoubaoWork", _settings.DoubaoExecutablePath)); break;
+            case "qwen": OpenProviderAndAcknowledge("千问办公", () => OpenOffice("QwenWorkCN", _settings.QwenExecutablePath)); break;
             case "deepseek": OpenProviderAndAcknowledge("DeepSeek Harness", OpenDeepSeek); break;
         }
     }
@@ -2348,6 +2619,8 @@ public partial class MainWindow : Window
     private void OpenProviderAndAcknowledge(string provider, Func<bool> openProvider)
     {
         var opened = _settings.EnableAppLaunch && !_dragging && openProvider();
+        // Hosted notifications belong to the presenter. A cold owner has no rows to collapse.
+        if (!ViewCreated) { ClearProviderHighlight(); return; }
         if (opened
             && string.Equals(provider, _highlightedProvider, StringComparison.OrdinalIgnoreCase)
             && (_activeCompletionNotice is not null || _activeSystemNotice is not null))
@@ -2364,8 +2637,13 @@ public partial class MainWindow : Window
         else if (_activeCompletionNotice is null && _activeConfirmationNotice is null && _activeSystemNotice is null)
             ClearProviderHighlight();
     }
-    private async void Refresh_Click(object sender, RoutedEventArgs e) => await ResetAndRefreshStatusAsync();
-    private void Exit_Click(object sender, RoutedEventArgs e) => Application.Current.Shutdown();
+    private void Refresh_Click(object sender, RoutedEventArgs e) => RequestReset();
+    private void RequestReset()
+    {
+        if (_renderOutput != null) _renderOutput.Send(new RenderReply("reset"));
+        else RefreshFromExternalRequest();
+    }
+    private void Exit_Click(object sender, RoutedEventArgs e) => ExitIsland();
 }
 
 internal sealed record ProviderMenuEntry(string Key, string Label, string State, string Color, bool CanLaunch);

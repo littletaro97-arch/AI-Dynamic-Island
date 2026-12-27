@@ -12,6 +12,7 @@ internal sealed class RecentSessionIndex(string root, string pattern) : IDisposa
     private readonly ConcurrentDictionary<string, byte> _changed = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, FileInfo> _files = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> _revisions = new(StringComparer.OrdinalIgnoreCase);
+    private FileInfo[] _ordered = [];
     private long _revision;
     private FileSystemWatcher? _watcher;
     private DateTime _lastScan;
@@ -31,7 +32,8 @@ internal sealed class RecentSessionIndex(string root, string pattern) : IDisposa
             if (Interlocked.Exchange(ref _watcherFailed, 0) != 0)
             { _watcher?.Dispose(); _watcher = null; Invalidate(); }
             var now = utcNow ?? DateTime.UtcNow;
-            if (Interlocked.Exchange(ref _forceScan, 0) != 0 || now - _lastScan >= TimeSpan.FromMinutes(1))
+            var rescan = Interlocked.Exchange(ref _forceScan, 0) != 0 || now - _lastScan >= TimeSpan.FromMinutes(1);
+            if (rescan)
             {
                 EnsureWatcher(); // Register before scanning; queue concurrent writes.
                 _files = RecentSessionFiles.Find(root, pattern, Math.Max(Capacity, limit))
@@ -42,6 +44,23 @@ internal sealed class RecentSessionIndex(string root, string pattern) : IDisposa
                 _lastScan = now;
                 FullScanCount++;
             }
+            if (!rescan && _changed.IsEmpty && _ordered.Length != 0)
+            {
+                // Poll the newest files as a fallback for delayed watcher events.
+                // Keep a stable snapshot for the caller; do not mutate its FileInfo.
+                var count = Math.Min(limit, _ordered.Length);
+                var dirty = false;
+                for (var i = 0; i < count; i++)
+                {
+                    var previous = _ordered[i];
+                    var current = new FileInfo(previous.FullName);
+                    if (current.Exists && current.LastWriteTimeUtc == previous.LastWriteTimeUtc &&
+                        current.Length == previous.Length && current.CreationTimeUtc == previous.CreationTimeUtc) continue;
+                    dirty = true;
+                    _changed.TryAdd(previous.FullName, 0);
+                }
+                if (!dirty && _changed.IsEmpty) return _ordered[..count];
+            }
             foreach (var path in _changed.Keys)
                 if (_changed.TryRemove(path, out _)) { Refresh(path); _revisions[path] = ++_revision; }
             foreach (var path in _files.Values.OrderByDescending(file => file.LastWriteTimeUtc)
@@ -49,6 +68,7 @@ internal sealed class RecentSessionIndex(string root, string pattern) : IDisposa
             var ordered = _files.Values.OrderByDescending(file => file.LastWriteTimeUtc).Take(Math.Max(Capacity, limit)).ToArray();
             _files = ordered.ToDictionary(file => file.FullName, StringComparer.OrdinalIgnoreCase);
             foreach (var path in _revisions.Keys.Where(path => !_files.ContainsKey(path)).ToArray()) _revisions.Remove(path);
+            _ordered = ordered;
             return ordered.Take(limit).ToArray();
         }
     }
@@ -103,6 +123,7 @@ internal sealed class RecentSessionIndex(string root, string pattern) : IDisposa
             _disposed = true;
             _watcher?.Dispose();
             _watcher = null;
+            _ordered = [];
             _files.Clear();
             _revisions.Clear();
             _changed.Clear();

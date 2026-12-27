@@ -16,6 +16,8 @@ internal static class ProviderIconService
             "codex" => ApplicationLocator.FindCodexDesktopExecutable(settings.CodexExecutablePath, IsCodexProcess),
             "workbuddy" => ApplicationLocator.FindWorkBuddyExecutable(settings.WorkBuddyExecutablePath),
             "deepseek" => ApplicationLocator.FindDeepSeekExecutable(settings.DeepSeekExecutablePath),
+            "doubao" => ApplicationLocator.FindDoubaoExecutable(settings.DoubaoExecutablePath),
+            "qwen" => ApplicationLocator.FindQwenExecutable(settings.QwenExecutablePath),
             _ => null
         };
         if (string.IsNullOrWhiteSpace(executable)) return null;

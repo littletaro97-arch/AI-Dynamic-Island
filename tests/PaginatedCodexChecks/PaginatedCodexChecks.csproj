@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+    <ObserverSourceRoot Condition="'$(ObserverSourceRoot)' == ''">../../YoyoClawCompanion/Services</ObserverSourceRoot>
+    <DefineConstants Condition="'$(LegacyObserver)' != 'true'">$(DefineConstants);OPTIMIZED_OBSERVER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(ObserverSourceRoot)/PaginatedCodexObserver.cs" Link="PaginatedCodexObserver.cs" />
+    <Compile Include="$(ObserverSourceRoot)/CodexDecisionReader.cs" Link="CodexDecisionReader.cs" />
+    <Compile Include="$(ObserverSourceRoot)/ReadOnlySqlite.cs" Link="ReadOnlySqlite.cs" />
+  </ItemGroup>
+</Project>

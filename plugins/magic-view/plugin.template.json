@@ -1,0 +1,39 @@
+{
+  "Id": "magic-view",
+  "Name": "Magic 视界适配",
+  "Description": "进入 Magic 视界后使用顶部原生样式状态栏，退出后恢复普通灵动岛。",
+  "Version": "0.1.2",
+  "ApiVersion": 1,
+  "MinimumHostVersion": "0.9.0",
+  "EntryAssembly": "MagicStatusbarAdapter.dll",
+  "EntryType": "MagicStatusbarAdapter.MagicViewPlugin",
+  "Settings": [
+    {
+      "Key": "notificationSeconds",
+      "Title": "通知每轮显示时长",
+      "Kind": "number",
+      "Default": 8,
+      "Minimum": 3,
+      "Maximum": 30,
+      "Step": 1,
+      "Unit": "秒"
+    },
+    {
+      "Key": "blinkPeriodMs",
+      "Title": "提醒闪烁周期",
+      "Kind": "number",
+      "Default": 700,
+      "Minimum": 350,
+      "Maximum": 1400,
+      "Step": 50,
+      "Unit": "毫秒（越短越快）"
+    }
+  ],
+  "Files": {},
+  "PayloadFiles": [
+    "MagicStatusbarAdapter.dll",
+    "MagicBarLayout.dll"
+  ],
+  "WakeWindowTitle": "Magictopbar",
+  "RequiresTargetApplication": true
+}
