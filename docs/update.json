@@ -1,16 +1,16 @@
 {
-  "tag_name": "v0.8.0",
-  "html_url": "https://github.com/littletaro97-arch/AI-Dynamic-Island/releases/tag/v0.8.0",
+  "tag_name": "v0.9.2",
+  "html_url": "https://github.com/littletaro97-arch/AI-Dynamic-Island/releases/tag/v0.9.2",
   "assets": [
     {
-      "name": "AI-Dynamic-Island-v0.8.0-win-x64-portable.zip",
-      "digest": "sha256:24a6b22282bfd520e1396681f966f29c5a4b48babf30ef55e969eab31edaf25a",
-      "browser_download_url": "https://github.com/littletaro97-arch/AI-Dynamic-Island/releases/download/v0.8.0/AI-Dynamic-Island-v0.8.0-win-x64-portable.zip"
+      "name": "AI-Dynamic-Island-v0.9.2-win-x64-portable.zip",
+      "digest": "sha256:c45ccf4c6a9f09aaf8a58f9c67e32f164af5e61cde91674398c53b391976423f",
+      "browser_download_url": "https://github.com/littletaro97-arch/AI-Dynamic-Island/releases/download/v0.9.2/AI-Dynamic-Island-v0.9.2-win-x64-portable.zip"
     },
     {
-      "name": "AI-Dynamic-Island-v0.8.0-win-x64-setup.exe",
-      "digest": "sha256:478f4a310116b0bad800d00edcac6b6d4b8598add1cb895d69dc5d56ee21b137",
-      "browser_download_url": "https://github.com/littletaro97-arch/AI-Dynamic-Island/releases/download/v0.8.0/AI-Dynamic-Island-v0.8.0-win-x64-setup.exe"
+      "name": "AI-Dynamic-Island-v0.9.2-win-x64-setup.exe",
+      "digest": "sha256:3133117023b0766f751428eba1558036c410711f04371c4b4afcd554ed984237",
+      "browser_download_url": "https://github.com/littletaro97-arch/AI-Dynamic-Island/releases/download/v0.9.2/AI-Dynamic-Island-v0.9.2-win-x64-setup.exe"
     }
   ]
 }
